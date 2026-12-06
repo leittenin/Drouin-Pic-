@@ -75,9 +75,9 @@ fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, mod
     ) {
         options.forEachIndexed { i, label ->
             Box(
-                Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(9.dp))
-                    .background(if (i == selected) Dp.SurfaceRaised else Color.Transparent)
-                    .pointerInput(i) { detectTapGestures { select(i) } },
+                Modifier.weight(1f).height(34.dp).pressable(pressedScale = 0.95f) { select(i) }
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(if (i == selected) Dp.SurfaceRaised else Color.Transparent),
                 contentAlignment = Alignment.Center,
             ) { BasicText(label, style = Dp.small.copy(color = if (i == selected) Dp.Text else Dp.TextMuted)) }
         }
@@ -89,8 +89,7 @@ fun IconAction(glyph: Glyph, label: String, enabled: Boolean = true, danger: Boo
     val click by rememberUpdatedState(onClick)
     val tint = when { !enabled -> Dp.TextDisabled; danger -> Dp.Danger; else -> Dp.Text }
     Column(
-        Modifier.width(64.dp).clip(RoundedCornerShape(12.dp))
-            .pointerInput(enabled) { if (enabled) detectTapGestures { click() } }
+        Modifier.width(64.dp).pressable(enabled) { click() }.clip(RoundedCornerShape(12.dp))
             .padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -151,32 +150,33 @@ fun BrushPanel(vm: CanvasViewModel) {
         }
         if (tab == 0) {
             var cat by remember { mutableStateOf(preset?.category ?: BrushLibrary.CAT_INK) }
+            val previews by vm.brushPreviews.collectAsState()
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                BrushLibrary.categories.forEach { c ->
-                    Chip(c, selected = c == cat) { cat = c }
-                }
+                BrushLibrary.categories.forEach { c -> CategoryChip(c, selected = c == cat) { cat = c } }
             }
             val list = vm.library.all.filter { it.category == cat }
-            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (list.isEmpty()) BasicText("Ajuste um pincel e toque em \"Salvar como novo\" para ele aparecer aqui.", style = Dp.small, modifier = Modifier.padding(8.dp))
-                list.forEach { p ->
-                    Row(
-                        Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(14.dp))
-                            .background(if (p.id == presetId) Dp.AccentSoft else Color.Transparent)
-                            .pointerInput(p.id) { detectTapGestures { vm.applyPreset(p) } }
-                            .padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        StrokePreview(p.settings, Modifier.width(96.dp).height(36.dp))
-                        Spacer(Modifier.width(12.dp))
-                        BasicText(p.name, style = Dp.label, modifier = Modifier.weight(1f))
-                        if (p.custom) Box(Modifier.size(36.dp).pointerInput(p.id) { detectTapGestures { vm.deleteCustomBrush(p.id) } }, contentAlignment = Alignment.Center) {
-                            GlyphIcon(Glyph.Trash, Dp.TextMuted)
+                list.chunked(2).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { p ->
+                            BrushCard(p.name, previews[p.id], selected = p.id == presetId, custom = p.custom,
+                                modifier = Modifier.weight(1f),
+                                onDelete = { vm.deleteCustomBrush(p.id) }) { vm.applyPreset(p) }
                         }
+                        if (row.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
             }
         } else {
+            val live by vm.livePreview.collectAsState()
+            LaunchedEffect(presetId, isEraser) { vm.refreshLivePreview() }
+            Box(
+                Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(Dp.R.md)).background(Dp.SurfaceSunken),
+                contentAlignment = Alignment.Center,
+            ) {
+                live?.let { Image(it, "Prévia do pincel", Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+            }
             BrushSettingsEditor(s, isEraser) { f -> vm.updateCurrent(f) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SmallButton("Salvar como novo", Modifier.weight(1f)) { vm.saveCurrentAsNewBrush() }
@@ -187,23 +187,50 @@ fun BrushPanel(vm: CanvasViewModel) {
     }
 }
 
-/** Approximation of the brush look for the library list (size, softness, flatness, scatter). */
+/** A brush in the library: its icon is a sample stroke painted by the engine. */
 @Composable
-private fun StrokePreview(s: BrushSettings, modifier: Modifier) {
-    Canvas(modifier) {
-        val n = 28
-        val maxR = size.height * 0.42f
-        val r = (s.size / 60f).coerceIn(0.08f, 1f) * maxR
-        for (i in 0 until n) {
-            val t = i / (n - 1f)
-            val x = size.width * (0.08f + 0.84f * t)
-            val y = size.height / 2 + kotlin.math.sin(t * 6.28f) * size.height * 0.18f
-            val pressure = kotlin.math.sin(t * 3.14f).coerceAtLeast(0.15f)
-            val rr = r * (1 - s.pressureSize + s.pressureSize * pressure)
-            val alpha = (s.opacity * (1 - s.pressureOpacity + s.pressureOpacity * pressure) * (0.35f + 0.65f * s.hardness)).coerceIn(0.05f, 1f)
-            val jitter = if (s.scatter > 0) ((i * 7919 % 13) / 13f - 0.5f) * s.scatter * rr * 2 else 0f
-            drawCircle(Dp.Text.copy(alpha = alpha * (if (s.grain > 0) 0.75f else 1f)), rr.coerceAtLeast(0.8f), Offset(x + jitter, y - jitter))
+private fun BrushCard(
+    name: String, preview: ImageBitmap?, selected: Boolean, custom: Boolean, modifier: Modifier,
+    onDelete: () -> Unit, onClick: () -> Unit,
+) {
+    val border by androidx.compose.animation.animateColorAsState(if (selected) Dp.Accent else Dp.Hairline, label = "card")
+    Column(
+        modifier.pressable(pressedScale = 0.96f, onLongPress = if (custom) onDelete else null, onClick = onClick)
+            .clip(RoundedCornerShape(Dp.R.md))
+            .background(if (selected) Dp.AccentSoft else Dp.SurfaceSunken)
+            .border(if (selected) 1.5.dp else 1.dp, border, RoundedCornerShape(Dp.R.md))
+            .padding(bottom = 8.dp),
+    ) {
+        Box(Modifier.fillMaxWidth().height(58.dp), contentAlignment = Alignment.Center) {
+            if (preview != null) Image(preview, null, Modifier.fillMaxSize().padding(horizontal = 4.dp), contentScale = ContentScale.Fit)
         }
+        Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            BasicText(name, style = Dp.label.copy(color = if (selected) Dp.Text else Dp.TextMuted), maxLines = 1, modifier = Modifier.weight(1f))
+            if (custom) BasicText("segure p/ excluir", style = Dp.small.copy(color = Dp.TextDisabled), maxLines = 1)
+        }
+    }
+}
+
+private fun categoryGlyph(c: String) = when (c) {
+    BrushLibrary.CAT_SKETCH -> Glyph.CatSketch
+    BrushLibrary.CAT_INK -> Glyph.CatInk
+    BrushLibrary.CAT_PAINT -> Glyph.CatPaint
+    BrushLibrary.CAT_OIL -> Glyph.CatOil
+    BrushLibrary.CAT_TEXTURE -> Glyph.CatTexture
+    else -> Glyph.CatMine
+}
+
+@Composable
+private fun CategoryChip(text: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.pressable(pressedScale = 0.93f, onClick = onClick).clip(RoundedCornerShape(12.dp))
+            .background(if (selected) Dp.AccentSoft else Dp.Track)
+            .padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        GlyphIcon(categoryGlyph(text), if (selected) Dp.Accent else Dp.TextMuted, Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        BasicText(text, style = Dp.small.copy(color = if (selected) Dp.Accent else Dp.Text))
     }
 }
 
@@ -265,9 +292,8 @@ fun SectionLabel(text: String) {
 fun SmallButton(label: String, modifier: Modifier = Modifier, enabled: Boolean = true, accent: Boolean = false, onClick: () -> Unit) {
     val click by rememberUpdatedState(onClick)
     Box(
-        modifier.height(40.dp).clip(RoundedCornerShape(12.dp))
-            .background(if (accent && enabled) Dp.Accent else Dp.Track)
-            .pointerInput(enabled) { if (enabled) detectTapGestures { click() } },
+        modifier.height(40.dp).pressable(enabled, pressedScale = 0.95f) { click() }.clip(RoundedCornerShape(12.dp))
+            .background(if (accent && enabled) Dp.Accent else Dp.Track),
         contentAlignment = Alignment.Center,
     ) {
         BasicText(label, style = Dp.label.copy(color = when { !enabled -> Dp.TextDisabled; accent -> Color.White; else -> Dp.Text }))
@@ -278,9 +304,8 @@ fun SmallButton(label: String, modifier: Modifier = Modifier, enabled: Boolean =
 fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
     val click by rememberUpdatedState(onClick)
     Box(
-        Modifier.clip(RoundedCornerShape(10.dp))
+        Modifier.pressable(pressedScale = 0.93f) { click() }.clip(RoundedCornerShape(10.dp))
             .background(if (selected) Dp.AccentSoft else Dp.Track)
-            .pointerInput(Unit) { detectTapGestures { click() } }
             .padding(horizontal = 12.dp, vertical = 7.dp),
     ) { BasicText(text, style = Dp.small.copy(color = if (selected) Dp.Accent else Dp.Text)) }
 }

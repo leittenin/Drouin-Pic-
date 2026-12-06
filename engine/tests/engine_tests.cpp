@@ -3,6 +3,7 @@
 #include "drouin/blend.h"
 #include "drouin/document.h"
 #include "drouin/fileio.h"
+#include "drouin/preview.h"
 #include "drouin/view.h"
 
 #include <chrono>
@@ -806,6 +807,33 @@ static void testWetPaint() {
     CHECK(hi - lo > 80);
 }
 
+
+static void testBrushPreview() {
+    std::puts("prévia de pincel feita pelo motor");
+    BrushParams ink; ink.size = 12; ink.hardness = 1;
+    auto px = renderBrushPreview(ink, 200, 64, {1, 1, 1, 1}, {0.4f, 0.4f, 0.4f, 1});
+    CHECK(px.size() == 200u * 64u);
+    int opaque = 0;
+    for (uint32_t v : px) if ((v >> 24) > 200) ++opaque;
+    CHECK(opaque > 300);
+    // grain brush: more partially transparent pixels than the solid ink
+    BrushParams grainy = ink; grainy.grain = 0.9f; grainy.size = 20;
+    auto g = renderBrushPreview(grainy, 200, 64, {1, 1, 1, 1}, {0.4f, 0.4f, 0.4f, 1});
+    int partial = 0;
+    for (uint32_t v : g) { int a = v >> 24; if (a > 10 && a < 200) ++partial; }
+    CHECK(partial > 400);
+    // smudge alone on an empty canvas would show nothing; the base band makes it visible
+    BrushParams sm; sm.smudge = true; sm.size = 24;
+    auto s = renderBrushPreview(sm, 200, 64, {1, 1, 1, 1}, {0.4f, 0.4f, 0.4f, 1});
+    int visible = 0;
+    for (uint32_t v : s) if ((v >> 24) > 30) ++visible;
+    CHECK(visible > 500);
+    // huge brushes are scaled to fit
+    BrushParams big; big.size = 400;
+    auto b = renderBrushPreview(big, 200, 64, {1, 1, 1, 1}, {0, 0, 0, 1});
+    CHECK((b[0] >> 24) == 0);  // corner stays clear
+}
+
 static void benchmark() {
     std::puts("desempenho (referência no host)");
     Document doc(4000, 4000);
@@ -859,6 +887,7 @@ int main() {
     testDistort();
     testLiquify();
     testWetPaint();
+    testBrushPreview();
     benchmark();
     std::printf("\n%d verificações, %d falhas\n", g_passed + g_failed, g_failed);
     return g_failed ? 1 : 0;

@@ -108,7 +108,9 @@ void StrokeSampler::emitSegment(P a, P control, P b) {
         float done = 0;  // fraction of this sub-step already consumed
         for (;;) {
             // Size at the current point decides the spacing (thin parts get denser dabs).
-            const float spacing = std::max(0.5f, brush_.spacing * 2.0f * radiusAt(cur));
+            // Flat tips are spaced by their thin side, or the stroke edge turns saw-toothed.
+            const float flat = std::clamp(brush_.roundness, 0.15f, 1.0f);
+            const float spacing = std::max(0.5f, brush_.spacing * 2.0f * radiusAt(cur) * flat);
             const float need = spacing - distSinceDab_;
             const float remaining = segLen * (1.0f - done);
             if (remaining < need) {

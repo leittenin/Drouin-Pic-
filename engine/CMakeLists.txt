@@ -19,6 +19,7 @@ add_library(drouin_engine STATIC
     src/selection.cpp
     src/transform.cpp
     src/liquify.cpp
+    src/preview.cpp
     src/view.cpp
     src/fileio.cpp
 )

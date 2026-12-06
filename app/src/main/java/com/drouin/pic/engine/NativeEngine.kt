@@ -55,6 +55,21 @@ internal object NativeEngine {
     external fun nativeLiquify(handle: Long, op: Int): Int
     external fun nativeLiquifyDab(handle: Long, mode: Int, x: Float, y: Float, dx: Float, dy: Float, radius: Float, strength: Float)
     external fun nativeTransformCorner(handle: Long, corner: Int, x: Float, y: Float, mode: Int)
+    external fun nativeBrushPreview(params: FloatArray, w: Int, h: Int, ink: Int, under: Int): IntArray
+    external fun nativeHistoryLabels(handle: Long): ByteArray
+}
+
+/** Sample strokes painted by the real engine, used as brush icons. Thread-safe. */
+object BrushPreviews {
+    fun render(b: BrushSettings, w: Int, h: Int, ink: Int, under: Int): IntArray = NativeEngine.nativeBrushPreview(
+        floatArrayOf(
+            b.size, b.opacity, b.flow, b.hardness, b.spacing, b.stabilization, b.pressureSize, b.pressureOpacity,
+            b.angle, b.roundness, b.tiltRoundness, b.velocitySize, b.grain, b.grainScale, b.scatter, b.sizeJitter,
+            b.opacityJitter, b.angleJitter, b.dabsPerStep.toFloat(), b.wetMix, b.paintLoad,
+            if (b.smudge) 1f else 0f, b.bristles, if (b.angleFollowsStroke) 1f else 0f,
+        ),
+        w, h, ink, under,
+    )
 }
 
 data class EngineState(
@@ -246,6 +261,12 @@ class Engine private constructor(private val handle: Long) {
     }
 
     fun pickColor(x: Float, y: Float): Int = NativeEngine.nativePickColor(handle, x, y)
+
+    /** (next undo label, next redo label), empty when none. */
+    fun historyLabels(): Pair<String, String> {
+        val parts = String(NativeEngine.nativeHistoryLabels(handle), Charsets.UTF_8).split("\n")
+        return Pair(parts.getOrElse(0) { "" }, parts.getOrElse(1) { "" })
+    }
 
     /** mode 0 = free (stretch), 1 = distort (perspective). */
     fun transformCorner(corner: Int, x: Float, y: Float, mode: Int) = NativeEngine.nativeTransformCorner(handle, corner, x, y, mode)

@@ -22,6 +22,7 @@
 
 #include "drouin/document.h"
 #include "drouin/fileio.h"
+#include "drouin/preview.h"
 #include "drouin/view.h"
 #include "gl_renderer.h"
 
@@ -799,6 +800,48 @@ Java_com_drouin_pic_engine_NativeEngine_nativeLiquifyDab(JNIEnv*, jobject, jlong
     }
     c->doc->liquifyDab(LiquifyMode(std::clamp(mode, 0, 5)), p.x, p.y, p.x - prev.x, p.y - prev.y,
                        radius / std::max(zoom, 1e-3f), strength);
+}
+
+// Brush preview painted by the engine. p = [size, opacity, flow, hardness, spacing,
+// stabilization, pressureSize, pressureOpacity, angle, roundness, tiltRoundness,
+// velocitySize, grain, grainScale, scatter, sizeJitter, opacityJitter, angleJitter,
+// dabsPerStep, wetMix, paintLoad, smudge, bristles, angleFollowsStroke].
+// Returns straight ARGB pixels (w*h). Needs no document: safe from any thread.
+JNIEXPORT jintArray JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeBrushPreview(JNIEnv* env, jobject, jfloatArray params, jint w, jint h,
+                                                            jint inkArgb, jint underArgb) {
+    float p[24] = {0};
+    const jsize n = std::min<jsize>(24, env->GetArrayLength(params));
+    env->GetFloatArrayRegion(params, 0, n, p);
+    BrushParams b;
+    b.size = p[0]; b.opacity = p[1]; b.flow = p[2]; b.hardness = p[3]; b.spacing = p[4];
+    b.stabilization = p[5]; b.pressureSize = p[6]; b.pressureOpacity = p[7]; b.angle = p[8];
+    b.roundness = p[9]; b.tiltRoundness = p[10]; b.velocitySize = p[11]; b.grain = p[12];
+    b.grainScale = p[13]; b.scatter = p[14]; b.sizeJitter = p[15]; b.opacityJitter = p[16];
+    b.angleJitter = p[17]; b.dabsPerStep = int(p[18]); b.wetMix = p[19]; b.paintLoad = p[20];
+    b.smudge = p[21] > 0.5f; b.bristles = p[22]; b.angleFollowsStroke = p[23] > 0.5f;
+    auto col = [](jint argb) {
+        const uint32_t v = uint32_t(argb);
+        return Color{((v >> 16) & 255) / 255.0f, ((v >> 8) & 255) / 255.0f, (v & 255) / 255.0f, 1};
+    };
+    const std::vector<uint32_t> px = renderBrushPreview(b, w, h, col(inkArgb), col(underArgb));
+    jintArray out = env->NewIntArray(jsize(px.size()));
+    env->SetIntArrayRegion(out, 0, jsize(px.size()), reinterpret_cast<const jint*>(px.data()));
+    return out;
+}
+
+// Labels of the step undo/redo would affect next: "undo\nredo" (either may be empty).
+JNIEXPORT jbyteArray JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeHistoryLabels(JNIEnv* env, jobject, jlong h) {
+    auto* c = ctx(h);
+    std::string out;
+    {
+        std::lock_guard<std::mutex> lock(c->docMutex);
+        out = c->doc->history().topLabel() + "\n" + c->doc->history().redoLabel();
+    }
+    jbyteArray arr = env->NewByteArray(jsize(out.size()));
+    env->SetByteArrayRegion(arr, 0, jsize(out.size()), reinterpret_cast<const jbyte*>(out.data()));
+    return arr;
 }
 
 }  // extern "C"

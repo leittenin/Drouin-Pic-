@@ -7,6 +7,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -76,7 +81,7 @@ fun CanvasScreen(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (Bo
     Box(Modifier.fillMaxSize().background(Dp.Workspace)) {
         val e = engine
         if (e == null) {
-            BasicText("Abrindo…", style = Dp.value, modifier = Modifier.align(Alignment.Center))
+            Logo(Modifier.align(Alignment.Center))
         } else {
             CanvasHost(vm, e) { selectionPreview = it }
             SelectionPreview(selectionPreview)
@@ -282,28 +287,32 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
             }
         }
 
-        // ---- bottom: contextual bar + panel + toolbar
-        Column(
-            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp, start = 12.dp, end = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+        // ---- tip preview while quick-adjusting size/opacity
+        val adjusting by vm.adjusting.collectAsState()
+        if (adjusting != null) TipPreview(vm, Modifier.align(Alignment.Center))
+
+        // ---- history toast ("Desfeito: Pincel")
+        val toast by vm.toast.collectAsState()
+        AnimatedVisibility(
+            toast != null, Modifier.align(Alignment.TopCenter),
+            enter = fadeIn() + slideInVertically { -it / 2 }, exit = fadeOut(),
         ) {
-            if (!immersive && picking) {
-                ContextBar {
-                    GlyphIcon(Glyph.Picker, Dp.Accent)
-                    Spacer(Modifier.width(10.dp))
-                    BasicText("Toque na tela para pegar a cor", style = Dp.label, modifier = Modifier.weight(1f))
-                    SmallButton("Cancelar", Modifier.width(100.dp)) { vm.picking.value = false }
-                }
-            }
-            AnimatedVisibility(
-                visible = !immersive && panel in setOf(Panel.Brush, Panel.Color, Panel.Layers),
-                enter = fadeIn() + slideInVertically { it / 3 },
-                exit = fadeOut() + slideOutVertically { it / 3 },
-            ) {
+            Box(
+                Modifier.statusBarsPadding().padding(top = 52.dp).clip(RoundedCornerShape(Dp.R.md))
+                    .background(Dp.SurfaceRaised).border(1.dp, Dp.Hairline, RoundedCornerShape(Dp.R.md))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            ) { BasicText(toast ?: "", style = Dp.label) }
+        }
+
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            // Tablets and wide windows: tools on the left edge, panels docked on the right.
+            val wide = maxWidth >= 600.dp
+            val showPanel = !immersive && panel in setOf(Panel.Brush, Panel.Color, Panel.Layers)
+            val quick = !immersive && !picking && panel == Panel.None && (tool == Tool.Brush || tool == Tool.Eraser)
+            val panelBox: @Composable (Modifier) -> Unit = { m ->
                 Box(
-                    Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(bottom = 10.dp)
-                        .clip(RoundedCornerShape(22.dp)).background(Dp.Surface)
-                        .border(1.dp, Dp.Hairline, RoundedCornerShape(22.dp))
+                    m.clip(RoundedCornerShape(Dp.R.lg)).background(Dp.Surface)
+                        .border(1.dp, Dp.Hairline, RoundedCornerShape(Dp.R.lg))
                         .padding(14.dp),
                 ) {
                     when (panel) {
@@ -314,35 +323,55 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                     }
                 }
             }
-            if (!immersive && tool == Tool.Select && panel == Panel.None && !picking) SelectionBar(vm)
-            if (!immersive && tool == Tool.Transform && state.transforming) TransformBar(vm)
-            if (!immersive && tool == Tool.Liquify && state.liquifying) LiquifyBar(vm)
-            AnimatedVisibility(!immersive, enter = fadeIn() + slideInVertically { it }, exit = fadeOut() + slideOutVertically { it }) {
-                Row(
-                    Modifier.clip(RoundedCornerShape(28.dp)).background(Dp.Surface)
-                        .border(1.dp, Dp.Hairline, RoundedCornerShape(28.dp))
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ToolButton(Glyph.Undo, { vm.undo() }, enabled = state.canUndo || state.transforming || state.liquifying)
-                    ToolButton(Glyph.Redo, { vm.redo() }, enabled = state.canRedo)
-                    Divider()
-                    ToolButton(Glyph.Brush, {
-                        if (tool == Tool.Brush) panel = if (panel == Panel.Brush) Panel.None else Panel.Brush
-                        else { vm.setTool(Tool.Brush); if (panel != Panel.None) panel = Panel.Brush }
-                    }, active = tool == Tool.Brush)
-                    ToolButton(Glyph.Eraser, {
-                        if (tool == Tool.Eraser) panel = if (panel == Panel.Brush) Panel.None else Panel.Brush
-                        else { vm.setTool(Tool.Eraser); if (panel != Panel.None) panel = Panel.Brush }
-                    }, active = tool == Tool.Eraser)
-                    ToolButton(Glyph.Select, { vm.setTool(Tool.Select); panel = Panel.None }, active = tool == Tool.Select)
-                    ToolButton(Glyph.Transform, { vm.setTool(Tool.Transform); panel = Panel.None }, active = tool == Tool.Transform || tool == Tool.Liquify)
-                    Divider()
-                    ToolButton(Glyph.Layers, { panel = if (panel == Panel.Layers) Panel.None else Panel.Layers }, active = panel == Panel.Layers)
-                    ColorButton(Color(color.rgb.toArgb()), active = panel == Panel.Color) {
-                        panel = if (panel == Panel.Color) Panel.None else Panel.Color
+            val toolbar: @Composable (Boolean) -> Unit = { vertical ->
+                Toolbar(vm, tool, state, Color(color.rgb.toArgb()), panel, vertical) { panel = it }
+            }
+
+            Column(
+                Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp, start = 12.dp, end = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (!immersive && picking) {
+                    ContextBar {
+                        GlyphIcon(Glyph.Picker, Dp.Accent)
+                        Spacer(Modifier.width(10.dp))
+                        BasicText("Toque na tela para pegar a cor", style = Dp.label, modifier = Modifier.weight(1f))
+                        SmallButton("Cancelar", Modifier.width(100.dp)) { vm.picking.value = false }
                     }
                 }
+                if (!wide) {
+                    AnimatedVisibility(
+                        visible = showPanel,
+                        enter = fadeIn() + slideInVertically(animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 500f)) { it / 3 },
+                        exit = fadeOut() + slideOutVertically { it / 3 },
+                    ) { panelBox(Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(bottom = 10.dp)) }
+                }
+                if (!immersive && tool == Tool.Select && panel == Panel.None && !picking) SelectionBar(vm)
+                if (!immersive && tool == Tool.Transform && state.transforming) TransformBar(vm)
+                if (!immersive && tool == Tool.Liquify && state.liquifying) LiquifyBar(vm)
+                if (!wide) {
+                    AnimatedVisibility(quick, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+                        QuickAdjust(vm, Modifier.padding(bottom = 8.dp)) { panel = Panel.Brush }
+                    }
+                    AnimatedVisibility(!immersive, enter = fadeIn() + slideInVertically { it }, exit = fadeOut() + slideOutVertically { it }) {
+                        toolbar(false)
+                    }
+                }
+            }
+            if (wide) {
+                AnimatedVisibility(!immersive, Modifier.align(Alignment.CenterStart), enter = fadeIn() + slideInHorizontally { -it }, exit = fadeOut() + slideOutHorizontally { -it }) {
+                    Column(Modifier.padding(start = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        toolbar(true)
+                        if (quick) {
+                            Spacer(Modifier.height(10.dp))
+                            QuickAdjust(vm, Modifier) { panel = Panel.Brush }
+                        }
+                    }
+                }
+                AnimatedVisibility(
+                    showPanel, Modifier.align(Alignment.TopEnd),
+                    enter = fadeIn() + slideInHorizontally { it / 3 }, exit = fadeOut() + slideOutHorizontally { it / 3 },
+                ) { panelBox(Modifier.statusBarsPadding().padding(top = 52.dp, end = 12.dp).width(380.dp)) }
             }
         }
 
@@ -457,4 +486,119 @@ private fun TopChip(text: String, color: Color = Dp.Text, onClick: (() -> Unit)?
     var m = Modifier.clip(RoundedCornerShape(12.dp)).background(Dp.Surface)
     if (onClick != null) m = m.pointerInput(onClick) { detectTapGestures { onClick() } }
     Box(m.padding(horizontal = 12.dp, vertical = 6.dp)) { BasicText(text, style = Dp.small.copy(color = color)) }
+}
+
+@Composable
+private fun Toolbar(
+    vm: CanvasViewModel, tool: Tool, state: com.drouin.pic.engine.EngineState, color: Color, panel: Panel,
+    vertical: Boolean, setPanel: (Panel) -> Unit,
+) {
+    val content: @Composable () -> Unit = {
+        ToolButton(Glyph.Undo, { vm.undo() }, enabled = state.canUndo || state.transforming || state.liquifying)
+        ToolButton(Glyph.Redo, { vm.redo() }, enabled = state.canRedo)
+        Divider(vertical)
+        ToolButton(Glyph.Brush, {
+            if (tool == Tool.Brush) setPanel(if (panel == Panel.Brush) Panel.None else Panel.Brush)
+            else { vm.setTool(Tool.Brush); if (panel != Panel.None) setPanel(Panel.Brush) }
+        }, active = tool == Tool.Brush)
+        ToolButton(Glyph.Eraser, {
+            if (tool == Tool.Eraser) setPanel(if (panel == Panel.Brush) Panel.None else Panel.Brush)
+            else { vm.setTool(Tool.Eraser); if (panel != Panel.None) setPanel(Panel.Brush) }
+        }, active = tool == Tool.Eraser)
+        ToolButton(Glyph.Select, { vm.setTool(Tool.Select); setPanel(Panel.None) }, active = tool == Tool.Select)
+        ToolButton(Glyph.Transform, { vm.setTool(Tool.Transform); setPanel(Panel.None) }, active = tool == Tool.Transform || tool == Tool.Liquify)
+        Divider(vertical)
+        ToolButton(Glyph.Layers, { setPanel(if (panel == Panel.Layers) Panel.None else Panel.Layers) }, active = panel == Panel.Layers)
+        ColorButton(color, active = panel == Panel.Color) { setPanel(if (panel == Panel.Color) Panel.None else Panel.Color) }
+    }
+    val shape = RoundedCornerShape(Dp.R.xl)
+    val m = Modifier.clip(shape).background(Dp.Surface).border(1.dp, Dp.Hairline, shape).padding(4.dp)
+    if (vertical) Column(m, horizontalAlignment = Alignment.CenterHorizontally) { content() }
+    else Row(m, verticalAlignment = Alignment.CenterVertically) { content() }
+}
+
+/**
+ * Quick adjust: drag sideways on "size" or "opacity" to change it; the brush tip is
+ * previewed at real scale in the middle of the screen while you drag. Tap opens the
+ * brush panel.
+ */
+@Composable
+private fun QuickAdjust(vm: CanvasViewModel, modifier: Modifier, onOpen: () -> Unit) {
+    val tool by vm.tool.collectAsState()
+    val brush by vm.brush.collectAsState()
+    val eraser by vm.eraser.collectAsState()
+    val s = if (tool == Tool.Eraser) eraser else brush
+    val view = androidx.compose.ui.platform.LocalView.current
+    val shape = RoundedCornerShape(Dp.R.lg)
+    Row(
+        modifier.clip(shape).background(Dp.Surface).border(1.dp, Dp.Hairline, shape).padding(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ScrubSegment(
+            label = "${s.size.roundToInt()} px",
+            fraction = (kotlin.math.ln(s.size) / kotlin.math.ln(500f)).coerceIn(0f, 1f),
+            onStart = { vm.adjusting.value = "size" },
+            onEnd = { vm.adjusting.value = null },
+            onTap = onOpen,
+        ) { dx ->
+            vm.updateCurrent { it.copy(size = (it.size * kotlin.math.exp(dx / 140f)).coerceIn(1f, 500f)) }
+        }
+        Box(Modifier.size(1.dp, 20.dp).background(Dp.Hairline))
+        ScrubSegment(
+            label = pct(s.opacity),
+            fraction = s.opacity,
+            onStart = { vm.adjusting.value = "opacity" },
+            onEnd = { vm.adjusting.value = null; Haptics.tick(view) },
+            onTap = onOpen,
+        ) { dx ->
+            vm.updateCurrent { it.copy(opacity = (it.opacity + dx / 320f).coerceIn(0.01f, 1f)) }
+        }
+    }
+}
+
+@Composable
+private fun ScrubSegment(
+    label: String, fraction: Float, onStart: () -> Unit, onEnd: () -> Unit, onTap: () -> Unit, onDrag: (Float) -> Unit,
+) {
+    val drag by androidx.compose.runtime.rememberUpdatedState(onDrag)
+    val start by androidx.compose.runtime.rememberUpdatedState(onStart)
+    val end by androidx.compose.runtime.rememberUpdatedState(onEnd)
+    Box(
+        Modifier.width(96.dp).height(36.dp).clip(RoundedCornerShape(Dp.R.md))
+            .pressable(pressedScale = 0.97f, onClick = onTap)
+            .pointerInput(Unit) {
+                androidx.compose.foundation.gestures.detectHorizontalDragGestures(
+                    onDragStart = { start() }, onDragEnd = { end() }, onDragCancel = { end() },
+                ) { change, dx -> change.consume(); drag(dx) }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawRect(Dp.AccentSoft, size = androidx.compose.ui.geometry.Size(size.width * fraction, size.height))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BasicText("‹ ", style = Dp.small.copy(color = Dp.TextDisabled))
+            BasicText(label, style = Dp.label)
+            BasicText(" ›", style = Dp.small.copy(color = Dp.TextDisabled))
+        }
+    }
+}
+
+/** The brush tip at its real on-screen size and opacity, shown while adjusting. */
+@Composable
+private fun TipPreview(vm: CanvasViewModel, modifier: Modifier) {
+    val tool by vm.tool.collectAsState()
+    val brush by vm.brush.collectAsState()
+    val eraser by vm.eraser.collectAsState()
+    val state by vm.state.collectAsState()
+    val hsv by vm.color.collectAsState()
+    val s = if (tool == Tool.Eraser) eraser else brush
+    val diameterPx = (s.size * state.zoom).coerceIn(2f, 2400f)
+    val ink = if (tool == Tool.Eraser) Color.White else Color(hsv.rgb.toArgb())
+    Canvas(modifier.size(1.dp)) {
+        val r = diameterPx / 2f
+        drawCircle(Color.Black.copy(alpha = 0.35f), r + 3.dp.toPx(), center, style = Stroke(1.dp.toPx()))
+        drawCircle(ink.copy(alpha = s.opacity), r, center)
+        drawCircle(Color.White.copy(alpha = 0.9f), r, center, style = Stroke(1.5.dp.toPx()))
+    }
 }

@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import com.drouin.pic.engine.BlendMode
 import com.drouin.pic.engine.BrushLibrary
 import com.drouin.pic.engine.BrushPreset
+import com.drouin.pic.engine.BrushPreviews
 import com.drouin.pic.engine.BrushSettings
 import com.drouin.pic.engine.Engine
 import com.drouin.pic.engine.EngineState
@@ -80,6 +81,20 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     private val _libraryVersion = MutableStateFlow(0)
     val libraryVersion: StateFlow<Int> = _libraryVersion
 
+    // ---- brush icons (painted by the engine)
+    private val _brushPreviews = MutableStateFlow<Map<String, ImageBitmap>>(emptyMap())
+    val brushPreviews: StateFlow<Map<String, ImageBitmap>> = _brushPreviews
+    private val _livePreview = MutableStateFlow<ImageBitmap?>(null)
+    val livePreview: StateFlow<ImageBitmap?> = _livePreview
+    private var livePreviewJob: Job? = null
+
+    // ---- interaction feedback
+    private val _toast = MutableStateFlow<String?>(null)
+    val toast: StateFlow<String?> = _toast
+    private var toastJob: Job? = null
+    /** What the quick-adjust control is changing right now (shows the tip preview). */
+    val adjusting = MutableStateFlow<String?>(null)
+
     // ---- colour
     val color = MutableStateFlow(loadColor())
     val colorHistory = MutableStateFlow(loadColors("color_history"))
@@ -134,6 +149,39 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             refreshAll()
             if (showStats.value) startStats()
         }
+        renderLibraryPreviews()
+    }
+
+    private fun bitmapOf(px: IntArray, w: Int, h: Int): ImageBitmap =
+        Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888).asImageBitmap()
+
+    /** Every brush in the library gets its icon from a real sample stroke. */
+    private fun renderLibraryPreviews() {
+        viewModelScope.launch {
+            val presets = library.all
+            val map = withContext(Dispatchers.Default) {
+                presets.associate { p -> p.id to bitmapOf(BrushPreviews.render(p.settings, PREVIEW_W, PREVIEW_H, INK, UNDER), PREVIEW_W, PREVIEW_H) }
+            }
+            _brushPreviews.value = map
+        }
+    }
+
+    /** Preview of the brush being edited, refreshed shortly after the last change. */
+    fun refreshLivePreview() {
+        val s = currentSettings()
+        livePreviewJob?.cancel()
+        livePreviewJob = viewModelScope.launch {
+            delay(90)
+            _livePreview.value = withContext(Dispatchers.Default) {
+                bitmapOf(BrushPreviews.render(s, LIVE_W, PREVIEW_H, INK, UNDER), LIVE_W, PREVIEW_H)
+            }
+        }
+    }
+
+    private fun showToast(text: String) {
+        _toast.value = text
+        toastJob?.cancel()
+        toastJob = viewModelScope.launch { delay(1300); _toast.value = null }
     }
 
     private fun openOrCreate(): Engine {
@@ -189,6 +237,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateCurrent(f: (BrushSettings) -> BrushSettings) {
         if (tool.value == Tool.Eraser) eraser.value = f(eraser.value) else brush.value = f(brush.value)
+        refreshLivePreview()
     }
 
     fun applyPreset(p: BrushPreset) {
@@ -197,6 +246,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             brush.value = p.settings; brushPresetId.value = p.id
         }
+        refreshLivePreview()
     }
 
     fun currentPresetId(): String = if (tool.value == Tool.Eraser) eraserPresetId.value else brushPresetId.value
@@ -206,11 +256,16 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         val p = library.addCustom("Meu pincel $n", currentSettings())
         if (tool.value == Tool.Eraser) eraserPresetId.value = p.id else brushPresetId.value = p.id
         _libraryVersion.value++
+        renderLibraryPreviews()
+        showToast("Pincel salvo em Meus pincéis")
     }
 
     fun updateCustomBrush() {
         val id = currentPresetId()
-        if (library.find(id)?.custom == true) { library.updateCustom(id, currentSettings()); _libraryVersion.value++ }
+        if (library.find(id)?.custom == true) {
+            library.updateCustom(id, currentSettings()); _libraryVersion.value++; renderLibraryPreviews()
+            showToast("Pincel atualizado")
+        }
     }
 
     fun resetToPreset() { library.find(currentPresetId())?.let { applyPreset(it) } }
@@ -219,6 +274,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         library.deleteCustom(id)
         if (brushPresetId.value == id) applyPreset(library.builtIn.first { it.id == "nanquim" })
         _libraryVersion.value++
+        renderLibraryPreviews()
     }
 
     /** Pushes the right settings into the engine just before a stroke begins. */
@@ -465,13 +521,21 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     fun undo() {
         _engine.value?.let {
+            val label = it.historyLabels().first
+            val wasSession = _state.value.transforming || _state.value.liquifying
             if (it.undo()) {
                 if (tool.value == Tool.Transform || tool.value == Tool.Liquify) tool.value = Tool.Brush
                 afterEdit()
+                showToast(if (wasSession) "Cancelado" else "Desfeito: ${label.ifEmpty { "ação" }}")
             }
         }
     }
-    fun redo() { _engine.value?.let { if (it.redo()) afterEdit() } }
+    fun redo() {
+        _engine.value?.let {
+            val label = it.historyLabels().second
+            if (it.redo()) { afterEdit(); showToast("Refeito: ${label.ifEmpty { "ação" }}") }
+        }
+    }
 
     fun viewAction(a: ViewAction) { _engine.value?.viewAction(a); _frame.value++; refreshState(); refreshTransformBox() }
 
@@ -569,6 +633,11 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         // First stages: one canvas size. New-canvas presets and a gallery come next.
+        const val PREVIEW_W = 240
+        const val LIVE_W = 256
+        const val PREVIEW_H = 72
+        val INK = 0xFFEFEDE8.toInt()     // stroke colour of brush icons (matches Dp.Text)
+        val UNDER = 0xFFFF6B3D.toInt()   // base colour wet brushes mix into (brasa)
         const val DEFAULT_WIDTH = 3000
         const val DEFAULT_HEIGHT = 3000
 

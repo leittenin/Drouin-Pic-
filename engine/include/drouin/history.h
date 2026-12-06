@@ -50,6 +50,7 @@ public:
     void pushUndoKeepRedo(HistoryEntry e);
     void clear();
     const std::string& topLabel() const { static std::string empty; return undo_.empty() ? empty : undo_.back().label; }
+    const std::string& redoLabel() const { static std::string empty; return redo_.empty() ? empty : redo_.back().label; }
 
     size_t undoCount() const { return undo_.size(); }
     size_t redoCount() const { return redo_.size(); }

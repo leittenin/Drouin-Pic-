@@ -2,6 +2,22 @@
 
 Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
+## Etapa 5 — Identidade visual, painéis e interações
+
+### Implementado e testado no motor
+- Prévia de pincel pintada pelo próprio motor (grão, cerdas, dispersão, mistura úmida aparecem como no traço real)
+- Pontas chatas espaçadas pelo lado fino (borda do traço caligráfico sem serrilhado)
+
+### Implementado, depende de teste no aparelho
+- Linguagem visual "Grafite & Brasa": tokens de cor, tipografia, raios, espaçamento e movimento (docs em ui/Theme.kt)
+- Ícone do app próprio (adaptativo, com versão monocromática) e tela de abertura com a marca
+- Biblioteca de pincéis em cartões com ícone gerado pelo motor; ícones próprios por categoria
+- Prévia ao vivo do pincel nos ajustes
+- Toque com resposta: botões afundam com mola e dão um leve toque de vibração; interruptores animados
+- Ajuste rápido de tamanho e opacidade (arrastar), com a ponta do pincel em tamanho real no centro da tela
+- Aviso "Desfeito: …" / "Refeito: …" com o nome da ação
+- Layout adaptável: no tablet, ferramentas na lateral esquerda e painéis acoplados à direita
+
 ## Etapa 4 — Composição avançada, grupos, distorção, liquify, tinta úmida
 
 ### Implementado e testado no motor

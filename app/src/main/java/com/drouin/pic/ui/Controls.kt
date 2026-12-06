@@ -98,9 +98,9 @@ fun ToolButton(
     Box(
         Modifier
             .size(42.dp)
+            .pressable(enabled) { click() }
             .clip(CircleShape)
-            .background(if (active) Dp.AccentSoft else Color.Transparent)
-            .pointerInput(enabled) { if (enabled) detectTapGestures { click() } },
+            .background(if (active) Dp.AccentSoft else Color.Transparent),
         contentAlignment = Alignment.Center,
     ) {
         GlyphIcon(glyph, tint)
@@ -111,7 +111,7 @@ fun ToolButton(
 fun ColorButton(color: Color, active: Boolean, onClick: () -> Unit) {
     val click by rememberUpdatedState(onClick)
     Box(
-        Modifier.size(42.dp).clip(CircleShape).pointerInput(Unit) { detectTapGestures { click() } },
+        Modifier.size(42.dp).pressable { click() }.clip(CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -125,8 +125,36 @@ fun ColorButton(color: Color, active: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-fun Divider() {
-    Box(Modifier.padding(horizontal = 4.dp).size(1.dp, 22.dp).background(Dp.Hairline))
+fun Divider(vertical: Boolean = false) {
+    if (vertical) Box(Modifier.padding(vertical = 4.dp).size(22.dp, 1.dp).background(Dp.Hairline))
+    else Box(Modifier.padding(horizontal = 4.dp).size(1.dp, 22.dp).background(Dp.Hairline))
+}
+
+/** The Drouin Pic mark (same drawing as the launcher icon) with the wordmark. */
+@Composable
+fun Logo(modifier: Modifier = Modifier) {
+    androidx.compose.foundation.layout.Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Canvas(Modifier.size(84.dp)) {
+            val u = size.minDimension / 108f
+            fun p(x: Float, y: Float) = Offset(x * u, y * u)
+            drawRoundRect(Color(0xFF1F2025), size = size, cornerRadius = CornerRadius(26f * u))
+            val d = androidx.compose.ui.graphics.Path().apply {
+                moveTo(44f * u, 37f * u); lineTo(44f * u, 71f * u)
+                moveTo(44f * u, 37f * u); lineTo(56f * u, 37f * u)
+                cubicTo(67f * u, 37f * u, 73f * u, 45f * u, 73f * u, 54f * u)
+                cubicTo(73f * u, 63f * u, 67f * u, 71f * u, 56f * u, 71f * u)
+                lineTo(44f * u, 71f * u)
+            }
+            drawPath(d, Dp.Text, style = androidx.compose.ui.graphics.drawscope.Stroke(
+                width = 7.5f * u, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+            drawCircle(Dp.Accent, 5f * u, p(35f, 32f))
+        }
+        androidx.compose.foundation.layout.Spacer(Modifier.size(14.dp))
+        Row(verticalAlignment = Alignment.Bottom) {
+            BasicText("Drouin", style = Dp.display)
+            BasicText(" Pic", style = Dp.display.copy(color = Dp.Accent))
+        }
+    }
 }
 
 /** Full-width menu row that runs an action. */
@@ -134,8 +162,8 @@ fun Divider() {
 fun ActionRow(label: String, enabled: Boolean = true, onClick: () -> Unit) {
     val click by rememberUpdatedState(onClick)
     Box(
-        Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(14.dp))
-            .pointerInput(enabled) { if (enabled) detectTapGestures { click() } }
+        Modifier.fillMaxWidth().height(46.dp).pressable(enabled, pressedScale = 0.97f) { click() }
+            .clip(RoundedCornerShape(14.dp))
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -149,18 +177,20 @@ fun ToggleRow(label: String, checked: Boolean, onToggle: (Boolean) -> Unit) {
     val toggle by rememberUpdatedState(onToggle)
     val on by rememberUpdatedState(checked)
     Row(
-        Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(14.dp))
-            .pointerInput(Unit) { detectTapGestures { toggle(!on) } }
+        Modifier.fillMaxWidth().height(46.dp).pressable(pressedScale = 0.97f) { toggle(!on) }
+            .clip(RoundedCornerShape(14.dp))
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BasicText(label, style = Dp.label, modifier = Modifier.weight(1f))
+        // Switch: the knob slides with a spring, the track warms up to the accent.
+        val knob by androidx.compose.animation.core.animateDpAsState(if (checked) 16.dp else 0.dp, label = "knob")
+        val track by androidx.compose.animation.animateColorAsState(if (checked) Dp.Accent else Dp.Track, label = "track")
         Box(
-            Modifier.size(40.dp, 24.dp).clip(RoundedCornerShape(12.dp))
-                .background(if (checked) Dp.Accent else Dp.Track),
-            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+            Modifier.size(40.dp, 24.dp).clip(RoundedCornerShape(12.dp)).background(track),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            Box(Modifier.padding(3.dp).size(18.dp).clip(CircleShape).background(Color.White))
+            Box(Modifier.padding(start = 3.dp + knob).size(18.dp).clip(CircleShape).background(Color.White))
         }
     }
 }

@@ -22,6 +22,7 @@ enum class Glyph {
     Undo, Redo, Brush, Eraser, Sliders, Hide, Show, Select, Transform, Layers, Eye, EyeOff, Plus, More,
     Lock, Mask, Picker, Trash, Up, Down, Copy, Merge, Check, Close, FlipH, FlipV, Image, Clip,
     Folder, ChevronRight, ChevronDown, Swirl, Group,
+    CatSketch, CatInk, CatPaint, CatOil, CatTexture, CatMine,
 }
 
 @Composable
@@ -218,6 +219,62 @@ private fun DrawScope.drawGlyph(g: Glyph, tint: Color) {
                 cubicTo(20.5f * u, 10f * u, 20f * u, 16.5f * u, 16f * u, 19f * u)
             }
             drawPath(path, tint, style = stroke)
+        }
+        Glyph.CatSketch -> rotate(-35f, p(12f, 12f)) {
+            // pencil: hexagonal body, sharpened cone, graphite point
+            drawRoundRect(tint, topLeft = p(9.5f, 3f), size = Size(5f * u, 12f * u), cornerRadius = CornerRadius(1f * u), style = stroke)
+            val cone = Path().apply { moveTo(9.5f * u, 15f * u); lineTo(12f * u, 20.5f * u); lineTo(14.5f * u, 15f * u) }
+            drawPath(cone, tint, style = stroke)
+            drawCircle(tint, 1.1f * u, p(12f, 19.6f))
+        }
+        Glyph.CatInk -> {
+            // ink drop with a highlight
+            val drop = Path().apply {
+                moveTo(12f * u, 3.5f * u)
+                cubicTo(15f * u, 8f * u, 18.5f * u, 11.5f * u, 18.5f * u, 14.5f * u)
+                cubicTo(18.5f * u, 18.2f * u, 15.6f * u, 20.5f * u, 12f * u, 20.5f * u)
+                cubicTo(8.4f * u, 20.5f * u, 5.5f * u, 18.2f * u, 5.5f * u, 14.5f * u)
+                cubicTo(5.5f * u, 11.5f * u, 9f * u, 8f * u, 12f * u, 3.5f * u)
+                close()
+            }
+            drawPath(drop, tint, style = stroke)
+            drawLine(tint, p(9f, 14.5f), p(9.8f, 17f), strokeWidth = 1.6f * u, cap = StrokeCap.Round)
+        }
+        Glyph.CatPaint -> rotate(-35f, p(12f, 12f)) {
+            // round brush: handle, ferrule, soft tip
+            drawLine(tint, p(12f, 2.5f), p(12f, 10f), strokeWidth = 1.8f * u, cap = StrokeCap.Round)
+            drawRect(tint, topLeft = p(10f, 10f), size = Size(4f * u, 3f * u), style = stroke)
+            val tip = Path().apply {
+                moveTo(10f * u, 13f * u)
+                cubicTo(9f * u, 17f * u, 11f * u, 20f * u, 12f * u, 21.5f * u)
+                cubicTo(13f * u, 20f * u, 15f * u, 17f * u, 14f * u, 13f * u)
+            }
+            drawPath(tip, tint, style = stroke)
+        }
+        Glyph.CatOil -> rotate(-35f, p(12f, 12f)) {
+            // flat brush: wide ferrule and bristle lines
+            drawLine(tint, p(12f, 2.5f), p(12f, 9f), strokeWidth = 1.8f * u, cap = StrokeCap.Round)
+            drawRoundRect(tint, topLeft = p(8f, 9f), size = Size(8f * u, 4f * u), cornerRadius = CornerRadius(1f * u), style = stroke)
+            for (x in listOf(9f, 11f, 13f, 15f)) drawLine(tint, p(x, 13.5f), p(x, 20f), strokeWidth = 1.3f * u, cap = StrokeCap.Round)
+        }
+        Glyph.CatTexture -> {
+            // grain: scattered dots of varied size
+            val dots = listOf(6f to 7f to 1.6f, 11f to 5f to 1.1f, 16f to 7.5f to 2f, 8f to 12f to 1.2f, 13f to 11f to 1.8f,
+                18f to 13f to 1.1f, 6f to 17f to 1.9f, 11.5f to 17f to 1.2f, 16.5f to 18f to 1.6f)
+            for ((xy, r) in dots) drawCircle(tint, r * u, p(xy.first, xy.second))
+        }
+        Glyph.CatMine -> {
+            // a small star: brushes you made
+            val star = Path()
+            for (i in 0 until 10) {
+                val a = Math.toRadians((-90 + i * 36).toDouble())
+                val rr = if (i % 2 == 0) 8f else 3.6f
+                val x = (12f + kotlin.math.cos(a).toFloat() * rr) * u
+                val y = (12.5f + kotlin.math.sin(a).toFloat() * rr) * u
+                if (i == 0) star.moveTo(x, y) else star.lineTo(x, y)
+            }
+            star.close()
+            drawPath(star, tint, style = stroke)
         }
     }
 }
