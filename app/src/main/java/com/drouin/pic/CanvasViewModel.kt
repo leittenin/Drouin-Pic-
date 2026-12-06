@@ -81,7 +81,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     val libraryVersion: StateFlow<Int> = _libraryVersion
 
     // ---- colour
-    val color = MutableStateFlow(Hsv(220f, 0.25f, 0.12f))
+    val color = MutableStateFlow(loadColor())
     val colorHistory = MutableStateFlow(loadColors("color_history"))
     val palette = MutableStateFlow(loadColors("palette").ifEmpty { DEFAULT_PALETTE })
     /** True while the eyedropper waits for a tap on the canvas. */
@@ -233,11 +233,28 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ colour
 
-    fun setColor(hsv: Hsv) { color.value = hsv }
+    fun setColor(hsv: Hsv) {
+        color.value = hsv
+        prefs.edit().putFloat("color_h", hsv.h).putFloat("color_s", hsv.s).putFloat("color_v", hsv.v).apply()
+    }
+
+    /**
+     * Changing the hue of a near-black or grey colour shows no difference at all, which
+     * reads as "colours don't work". So when the current colour has almost no
+     * saturation or brightness, picking a hue also makes it visible.
+     */
+    fun setHue(h: Float) {
+        val c = color.value
+        setColor(if (c.s < 0.15f || c.v < 0.2f) Hsv(h, maxOf(c.s, 0.8f), maxOf(c.v, 0.85f)) else c.copy(h = h))
+    }
+
+    private fun loadColor(): Hsv =
+        if (prefs.contains("color_h")) Hsv(prefs.getFloat("color_h", 220f), prefs.getFloat("color_s", 0.8f), prefs.getFloat("color_v", 0.1f))
+        else Hsv(220f, 0.25f, 0.12f)
     fun setColorRgb(rgb: Rgb) {
         val (h, s, v) = rgb.toHsv()
         // keep the previous hue for greys so the picker doesn't jump to red
-        color.value = Hsv(if (s == 0f) color.value.h else h, s, v)
+        setColor(Hsv(if (s == 0f) color.value.h else h, s, v))
     }
 
     private fun rememberColor(argb: Int) {

@@ -306,7 +306,11 @@ fun ColorPanel(vm: CanvasViewModel, onPick: () -> Unit) {
         }
         SatValSquare(hsv) { s, v -> vm.setColor(hsv.copy(s = s, v = v)) }
         val hues = (0..6).map { Color(Rgb.fromHsv(it * 60f, 1f, 1f).toArgb()) }
-        PillSlider("Matiz", hsv.h / 360f, "${hsv.h.roundToInt()}°", { v -> vm.setColor(hsv.copy(h = v * 360f)) }, track = Brush.horizontalGradient(hues))
+        PillSlider("Matiz", hsv.h / 360f, "${hsv.h.roundToInt()}°", { v -> vm.setHue(v * 360f) }, track = Brush.horizontalGradient(hues))
+        PillSlider("Saturação", hsv.s, pct(hsv.s), { v -> vm.setColor(vm.color.value.copy(s = v)) },
+            track = Brush.horizontalGradient(listOf(Color(Rgb.fromHsv(hsv.h, 0f, hsv.v).toArgb()), Color(Rgb.fromHsv(hsv.h, 1f, hsv.v).toArgb()))))
+        PillSlider("Brilho", hsv.v, pct(hsv.v), { v -> vm.setColor(vm.color.value.copy(v = v)) },
+            track = Brush.horizontalGradient(listOf(Color.Black, Color(Rgb.fromHsv(hsv.h, hsv.s, 1f).toArgb()))))
         BasicText("RGB ${(rgb.r * 255).roundToInt()}, ${(rgb.g * 255).roundToInt()}, ${(rgb.b * 255).roundToInt()}   ·   HSB ${hsv.h.roundToInt()}°, ${pct(hsv.s)}, ${pct(hsv.v)}", style = Dp.small)
 
         SectionLabel("Harmonias")
