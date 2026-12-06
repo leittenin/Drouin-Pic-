@@ -20,8 +20,12 @@ engine/                      motor portátil (sem Android, sem GPU)
   layer.*                    camada = mapa esparso de blocos imutáveis
   brush.h                    parâmetros do pincel (dados, não código)
   stroke.*                   entrada → estabilização → curva → espaçamento → carimbos
-  document.*                 pilha de camadas, traço ativo, opacidade por traço
-  history.*                  desfazer/refazer por troca de ponteiros de bloco
+  document.*                 camadas e edições estruturais, estado, instantâneos
+  paint.cpp                  traço: carimbos, máscara, seleção, bloqueio, grão, predição
+  composite.cpp              composição CPU (conta-gotas, mesclar) = mesmas regras da GPU
+  selection.cpp              polígono → máscara suavizada, somar/subtrair/inverter
+  transform.cpp              camada flutuante, reamostragem bilinear
+  history.*                  desfazer/refazer: troca de blocos (traços) ou de estado (estrutura)
   view.*                     zoom, rotação, deslocamento
   fileio.*                   formato .dpic (blocos com CRC, gravação atômica)
   tests/                     testes e medição de desempenho (rodam no CI)
@@ -45,6 +49,13 @@ A interface depende do motor; o motor não conhece a interface.
 4. `Document::applyDab` acumula cobertura num buffer de 16 bits e recalcula o pixel a partir do bloco **original** (opacidade é limite real do traço), com pontilhado onde a cobertura é parcial.
 5. A predição continua uma cópia do amostrador ~16 ms à frente numa camada temporária, refeita a cada quadro.
 6. O renderizador reenvia só os **retângulos** alterados e desenha. O atraso medido vai para o painel de desempenho.
+
+## Camadas, máscaras e seleção
+
+- Cada camada tem pixels e, opcionalmente, uma máscara — ambos em blocos esparsos.
+- Edições estruturais guardam um `DocState` inteiro no histórico. Como os blocos são imutáveis e compartilhados, isso copia ponteiros, não pixels: duplicar uma camada ou desfazer uma exclusão custa quase nada.
+- A GPU compõe direto na tela: um shader aplica opacidade, máscara e recorte (lendo os blocos da camada-base na mesma posição); os modos de mesclagem usam a mistura fixa da GPU, exata sobre cor pré-multiplicada.
+- A seleção é uma máscara de 8 bits + o contorno em polígonos (desenhado com "formigas" animadas).
 
 ## Memória e histórico
 
