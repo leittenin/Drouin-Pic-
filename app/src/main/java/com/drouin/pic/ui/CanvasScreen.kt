@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -567,7 +568,7 @@ private fun ScrubSegment(
         Modifier.width(96.dp).height(36.dp).clip(RoundedCornerShape(Dp.R.md))
             .pressable(pressedScale = 0.97f, onClick = onTap)
             .pointerInput(Unit) {
-                androidx.compose.foundation.gestures.detectHorizontalDragGestures(
+                detectHorizontalDragGestures(
                     onDragStart = { start() }, onDragEnd = { end() }, onDragCancel = { end() },
                 ) { change, dx -> change.consume(); drag(dx) }
             },
