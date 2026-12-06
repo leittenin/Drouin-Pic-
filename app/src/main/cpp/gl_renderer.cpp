@@ -114,6 +114,22 @@ void main() {
     fragColor = blendPremul(uMode, src, dst);
 })";
 
+const char* kTexBasicFs = R"(#version 300 es
+precision mediump float;
+in vec2 vUv;
+uniform sampler2D uColor;
+uniform sampler2D uMask;
+uniform sampler2D uBase;
+uniform sampler2D uBaseMask;
+uniform float uOpacity;
+uniform float uUseBase;
+out vec4 fragColor;
+void main() {
+    float k = uOpacity * texture(uMask, vUv).a;
+    if (uUseBase > 0.5) k *= texture(uBase, vUv).a * texture(uBaseMask, vUv).a;
+    fragColor = texture(uColor, vUv) * k;
+})";
+
 // Full-screen composite of a group buffer onto its parent.
 const char* kScreenVs = R"(#version 300 es
 layout(location = 0) in vec2 aPos;
@@ -217,8 +233,39 @@ GLuint GlRenderer::link(const char* vs, const char* fs) {
         glGetProgramInfoLog(p, sizeof log, nullptr, log);
         LOGE("program: %s", log);
     }
+    linkOk_ = ok != 0;
     glDeleteShader(v);
     glDeleteShader(f);
+    return p;
+}
+
+void GlRenderer::setupTileProgram(TileProgram& p, const char* fs) {
+    p.id = link(kQuadVs, fs);
+    p.ok = linkOk_;
+    p.matrix = glGetUniformLocation(p.id, "uMatrix");
+    p.origin = glGetUniformLocation(p.id, "uOrigin");
+    p.size = glGetUniformLocation(p.id, "uSize");
+    p.uv = glGetUniformLocation(p.id, "uUv");
+    p.opacity = glGetUniformLocation(p.id, "uOpacity");
+    p.color = glGetUniformLocation(p.id, "uColor");
+    p.mask = glGetUniformLocation(p.id, "uMask");
+    p.base = glGetUniformLocation(p.id, "uBase");
+    p.baseMask = glGetUniformLocation(p.id, "uBaseMask");
+    p.useBase = glGetUniformLocation(p.id, "uUseBase");
+    p.mode = glGetUniformLocation(p.id, "uMode");
+    p.dst = glGetUniformLocation(p.id, "uDst");
+    p.screen = glGetUniformLocation(p.id, "uScreen");
+    glUseProgram(p.id);
+    glUniform1i(p.color, 0);
+    glUniform1i(p.mask, 1);
+    glUniform1i(p.base, 2);
+    glUniform1i(p.baseMask, 3);
+    if (p.dst >= 0) glUniform1i(p.dst, 4);
+}
+
+const GlRenderer::TileProgram& GlRenderer::useTileProgram(bool advanced) {
+    const TileProgram& p = advanced ? advanced_ : basic_;
+    glUseProgram(p.id);
     return p;
 }
 
@@ -231,22 +278,12 @@ void GlRenderer::onContextCreated(Document& doc) {
     outlineVersion_ = 0;
     structureVersion_ = 0;
 
-    texProgram_ = link(kQuadVs, kTexFs.c_str());
-    uTexMatrix_ = glGetUniformLocation(texProgram_, "uMatrix");
-    uTexOrigin_ = glGetUniformLocation(texProgram_, "uOrigin");
-    uTexSize_ = glGetUniformLocation(texProgram_, "uSize");
-    uTexUv_ = glGetUniformLocation(texProgram_, "uUv");
-    uTexOpacity_ = glGetUniformLocation(texProgram_, "uOpacity");
-    uTexColor_ = glGetUniformLocation(texProgram_, "uColor");
-    uTexMask_ = glGetUniformLocation(texProgram_, "uMask");
-    uTexBase_ = glGetUniformLocation(texProgram_, "uBase");
-    uTexBaseMask_ = glGetUniformLocation(texProgram_, "uBaseMask");
-    uTexUseBase_ = glGetUniformLocation(texProgram_, "uUseBase");
-    uTexMode_ = glGetUniformLocation(texProgram_, "uMode");
-    uTexDst_ = glGetUniformLocation(texProgram_, "uDst");
-    uTexScreen_ = glGetUniformLocation(texProgram_, "uScreen");
+    setupTileProgram(basic_, kTexBasicFs);
+    setupTileProgram(advanced_, kTexFs.c_str());
+    if (!advanced_.ok) LOGE("advanced blend shader unavailable: blend modes fall back to Normal");
 
     screenProgram_ = link(kScreenVs, kScreenFs.c_str());
+    screenOk_ = linkOk_;
     uScrSrc_ = glGetUniformLocation(screenProgram_, "uSrc");
     uScrDst_ = glGetUniformLocation(screenProgram_, "uDst");
     uScrOpacity_ = glGetUniformLocation(screenProgram_, "uOpacity");
@@ -465,13 +502,15 @@ void GlRenderer::drawLayerTiles(const Ctx& c, int idx, int advancedMode, GLuint 
         }
         if (!base || !base->visible() || base->isGroup()) return;  // nothing to clip to: hidden
     }
-    glUseProgram(texProgram_);
-    glUniformMatrix3fv(uTexMatrix_, 1, GL_FALSE, c.m);
-    glUniform1f(uTexOpacity_, layer.opacity());
-    glUniform1f(uTexUseBase_, base ? 1.0f : 0.0f);
-    glUniform1i(uTexMode_, advancedMode);
-    glUniform2f(uTexScreen_, float(width_), float(height_));
-    if (advancedMode) bindUnit(4, dstTex);
+    const TileProgram& p = useTileProgram(advancedMode != 0);
+    glUniformMatrix3fv(p.matrix, 1, GL_FALSE, c.m);
+    glUniform1f(p.opacity, layer.opacity());
+    glUniform1f(p.useBase, base ? 1.0f : 0.0f);
+    if (advancedMode) {
+        glUniform1i(p.mode, advancedMode);
+        glUniform2f(p.screen, float(width_), float(height_));
+        bindUnit(4, dstTex);
+    }
     for (int ty = c.ty0; ty <= c.ty1; ++ty) {
         for (int tx = c.tx0; tx <= c.tx1; ++tx) {
             const GLuint color = texture(layer.id(), Channel::Color, tx, ty);
@@ -489,9 +528,9 @@ void GlRenderer::drawLayerTiles(const Ctx& c, int idx, int advancedMode, GLuint 
             bindUnit(3, baseMask ? baseMask : whiteTex_);
             const float w = float(std::min(kTileSize, c.doc->width() - tx * kTileSize));
             const float h = float(std::min(kTileSize, c.doc->height() - ty * kTileSize));
-            glUniform2f(uTexOrigin_, float(tx * kTileSize), float(ty * kTileSize));
-            glUniform2f(uTexSize_, w, h);
-            glUniform2f(uTexUv_, w / kTileSize, h / kTileSize);
+            glUniform2f(p.origin, float(tx * kTileSize), float(ty * kTileSize));
+            glUniform2f(p.size, w, h);
+            glUniform2f(p.uv, w / kTileSize, h / kTileSize);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         }
     }
@@ -499,13 +538,12 @@ void GlRenderer::drawLayerTiles(const Ctx& c, int idx, int advancedMode, GLuint 
 
 // Pseudo layers (prediction, floating): colour only, normal blend.
 void GlRenderer::drawPlain(const Ctx& c, uint32_t layerId, float opacity, const float* matrix, bool cull) {
-    glUseProgram(texProgram_);
+    const TileProgram& p = useTileProgram(false);
     glEnable(GL_BLEND);
     setBlend(BlendMode::Normal);
-    glUniformMatrix3fv(uTexMatrix_, 1, GL_FALSE, matrix);
-    glUniform1f(uTexOpacity_, opacity);
-    glUniform1f(uTexUseBase_, 0.0f);
-    glUniform1i(uTexMode_, 0);
+    glUniformMatrix3fv(p.matrix, 1, GL_FALSE, matrix);
+    glUniform1f(p.opacity, opacity);
+    glUniform1f(p.useBase, 0.0f);
     bindUnit(1, whiteTex_);
     bindUnit(2, whiteTex_);
     bindUnit(3, whiteTex_);
@@ -518,9 +556,9 @@ void GlRenderer::drawPlain(const Ctx& c, uint32_t layerId, float opacity, const 
             bindUnit(0, color);
             const float w = float(std::min(kTileSize, c.doc->width() - tx * kTileSize));
             const float h = float(std::min(kTileSize, c.doc->height() - ty * kTileSize));
-            glUniform2f(uTexOrigin_, float(tx * kTileSize), float(ty * kTileSize));
-            glUniform2f(uTexSize_, w, h);
-            glUniform2f(uTexUv_, w / kTileSize, h / kTileSize);
+            glUniform2f(p.origin, float(tx * kTileSize), float(ty * kTileSize));
+            glUniform2f(p.size, w, h);
+            glUniform2f(p.uv, w / kTileSize, h / kTileSize);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         }
     }
@@ -528,6 +566,7 @@ void GlRenderer::drawPlain(const Ctx& c, uint32_t layerId, float opacity, const 
 
 void GlRenderer::compositeTexture(GLuint src, float opacity, BlendMode mode, Target& onto) {
     GLuint dst = 0;
+    if (!screenOk_) return;  // driver rejected the composite shader (logged at startup)
     if (mode != BlendMode::Normal) {
         dst = onto.tex[onto.cur];
         beginAdvanced(onto);
@@ -553,6 +592,10 @@ void GlRenderer::drawItem(const Ctx& c, int idx, int depth) {
     const Layer& item = *c.doc->layers()[idx];
     if (item.isGroup()) {
         if (!item.visible() || item.opacity() <= 0) return;
+        if (!c.buffered) {  // fallback without group buffers: draw the children in place
+            drawRange(c, c.doc->subtreeStart(idx), idx - 1, item.id(), depth);
+            return;
+        }
         ensureTargets(depth + 1);
         Target& g = targets_[depth + 1];
         bindTarget(g);
@@ -563,7 +606,7 @@ void GlRenderer::drawItem(const Ctx& c, int idx, int depth) {
         return;
     }
     if (item.visible() && item.opacity() > 0) {
-        const BlendMode mode = item.blend();
+        const BlendMode mode = advanced_.ok ? item.blend() : BlendMode::Normal;
         if (!c.buffered || mode == BlendMode::Normal) {
             if (c.buffered) bindTarget(targets_[depth]);
             glEnable(GL_BLEND);
@@ -624,7 +667,7 @@ int GlRenderer::draw(Document& doc, const ViewTransform& view, double timeMs) {
     mul3(c.m, tm, c.fm);
     c.buffered = false;
     for (auto& l : doc.layers())
-        if (l->isGroup() || !fixedFunctionExact(l->blend())) { c.buffered = true; break; }
+        if ((l->isGroup() && screenOk_) || (!fixedFunctionExact(l->blend()) && advanced_.ok)) { c.buffered = true; break; }
 
     // Visible canvas region (axis-aligned box of the 4 screen corners in canvas space).
     const Vec2 corners[4] = {view.screenToCanvas({0, 0}), view.screenToCanvas({float(width_), 0}),
@@ -663,12 +706,6 @@ int GlRenderer::draw(Document& doc, const ViewTransform& view, double timeMs) {
     glUniform4f(uSolidColor_, bg.r * bg.a, bg.g * bg.a, bg.b * bg.a, bg.a);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
-    glUseProgram(texProgram_);
-    glUniform1i(uTexColor_, 0);
-    glUniform1i(uTexMask_, 1);
-    glUniform1i(uTexBase_, 2);
-    glUniform1i(uTexBaseMask_, 3);
-    glUniform1i(uTexDst_, 4);
     const GLuint sampler = view.zoom() >= 2.0f ? samplerPixel_ : samplerSmooth_;
     for (int u = 0; u < 4; ++u) glBindSampler(u, sampler);
     glBindSampler(4, 0);

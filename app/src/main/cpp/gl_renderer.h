@@ -83,16 +83,28 @@ private:
     GLuint link(const char* vs, const char* fs);
 
     int width_ = 1, height_ = 1;
-    GLuint texProgram_ = 0, solidProgram_ = 0, lineProgram_ = 0, screenProgram_ = 0;
+    GLuint solidProgram_ = 0, lineProgram_ = 0, screenProgram_ = 0;
+    bool screenOk_ = false;
     GLuint vao_ = 0, vbo_ = 0;
     GLuint lineVao_ = 0, lineVbo_ = 0;
     GLsizei lineVertexCount_ = 0;
     uint32_t outlineVersion_ = 0;
     GLuint samplerSmooth_ = 0, samplerPixel_ = 0;
     GLuint whiteTex_ = 0;
-    GLint uTexMatrix_ = -1, uTexOrigin_ = -1, uTexSize_ = -1, uTexUv_ = -1, uTexOpacity_ = -1;
-    GLint uTexColor_ = -1, uTexMask_ = -1, uTexBase_ = -1, uTexBaseMask_ = -1, uTexUseBase_ = -1;
-    GLint uTexMode_ = -1, uTexDst_ = -1, uTexScreen_ = -1;
+    // Tile programs: `basic` (no blend math, used for Normal/fixed-function layers) and
+    // `advanced` (reads the backdrop). Kept separate so that if a driver ever rejects
+    // the bigger shader, everything still draws (modes fall back to Normal).
+    struct TileProgram {
+        GLuint id = 0;
+        bool ok = false;
+        GLint matrix = -1, origin = -1, size = -1, uv = -1, opacity = -1;
+        GLint color = -1, mask = -1, base = -1, baseMask = -1, useBase = -1;
+        GLint mode = -1, dst = -1, screen = -1;
+    };
+    TileProgram basic_, advanced_;
+    void setupTileProgram(TileProgram& p, const char* fs);
+    const TileProgram& useTileProgram(bool advanced);
+    bool linkOk_ = true;
     GLint uSolidMatrix_ = -1, uSolidOrigin_ = -1, uSolidSize_ = -1, uSolidColor_ = -1;
     GLint uLineMatrix_ = -1, uLineZoom_ = -1, uLineTime_ = -1;
     GLint uScrSrc_ = -1, uScrDst_ = -1, uScrOpacity_ = -1, uScrMode_ = -1, uScrScreen_ = -1;
