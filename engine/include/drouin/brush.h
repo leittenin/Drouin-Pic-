@@ -1,0 +1,43 @@
+// Brush parameters and dab shape.
+//
+// Brushes are data, not code: every brush in the library will be a BrushParams
+// (plus, later, texture references) that can be serialized, edited, imported and
+// exported without touching the engine.
+#pragma once
+
+#include "core.h"
+
+namespace drouin {
+
+enum class BlendTool : uint8_t {
+    Paint = 0,   // source-over with the brush colour
+    Erase = 1,   // removes alpha (destination-out)
+};
+
+struct BrushParams {
+    float size = 24.0f;            // diameter in canvas pixels at full pressure
+    float opacity = 1.0f;          // maximum coverage a single stroke can reach (0..1)
+    float flow = 1.0f;             // coverage added per dab (0..1)
+    float hardness = 0.8f;         // 0 = very soft edge, 1 = hard edge
+    float spacing = 0.12f;         // distance between dabs as a fraction of the diameter
+    float pressureSize = 1.0f;     // how much pressure drives size (0..1)
+    float pressureOpacity = 0.0f;  // how much pressure drives opacity (0..1)
+    float minSizeFraction = 0.08f; // size at zero pressure, as a fraction of size
+    float pressureGamma = 1.0f;    // pressure response curve (<1 softer, >1 firmer)
+    float stabilization = 0.25f;   // 0 = raw input, 1 = heavy smoothing
+    Color color{0.08f, 0.08f, 0.1f, 1.0f};
+    BlendTool tool = BlendTool::Paint;
+};
+
+// Coverage of a round dab at normalized distance t = d / radius (0 centre, 1 edge),
+// before anti-aliasing. Hardness moves the start of the falloff outwards.
+inline float dabFalloff(float t, float hardness) {
+    if (t >= 1.0f) return 0.0f;
+    const float inner = clamp01(hardness) * 0.98f;
+    if (t <= inner) return 1.0f;
+    float u = (t - inner) / (1.0f - inner);  // 0..1 across the soft band
+    u = 1.0f - u;
+    return u * u * (3.0f - 2.0f * u);        // smoothstep
+}
+
+}  // namespace drouin
