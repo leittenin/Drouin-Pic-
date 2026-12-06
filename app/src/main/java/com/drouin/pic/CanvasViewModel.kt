@@ -17,6 +17,7 @@ import com.drouin.pic.engine.Engine
 import com.drouin.pic.engine.EngineState
 import com.drouin.pic.engine.EngineStats
 import com.drouin.pic.engine.LayerInfo
+import com.drouin.pic.engine.LiquifyMode
 import com.drouin.pic.engine.Rgb
 import com.drouin.pic.engine.SelectMode
 import com.drouin.pic.engine.ViewAction
@@ -35,7 +36,9 @@ import org.json.JSONArray
 import java.io.File
 import kotlin.math.min
 
-enum class Tool { Brush, Eraser, Select, Transform }
+enum class Tool { Brush, Eraser, Select, Transform, Liquify }
+
+enum class TransformMode(val label: String) { Uniform("Mover e girar"), Free("Livre"), Distort("Distorcer") }
 
 enum class SelectShape(val label: String) { Rect("Retângulo"), Ellipse("Elipse"), Lasso("Laço") }
 
@@ -87,6 +90,10 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     // ---- selection & transform
     val selectShape = MutableStateFlow(SelectShape.Rect)
     val selectMode = MutableStateFlow(SelectMode.Replace)
+    val transformMode = MutableStateFlow(TransformMode.Uniform)
+    val liquifyMode = MutableStateFlow(LiquifyMode.Push)
+    val liquifySize = MutableStateFlow(140f)       // screen pixels
+    val liquifyStrength = MutableStateFlow(0.6f)
     private val _transformBox = MutableStateFlow<FloatArray?>(null)
     val transformBox: StateFlow<FloatArray?> = _transformBox
 
@@ -151,9 +158,24 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             e.transformCommit()
             documentChanged()
         }
+        if (tool.value == Tool.Liquify && t != Tool.Liquify && _state.value.liquifying) {
+            e.liquifyCommit()
+            documentChanged()
+        }
+        if (t == Tool.Liquify && !_state.value.liquifying) {
+            if (!e.liquifyBegin()) {
+                showMessage(if (_state.value.activeIsGroup) "Escolha uma camada (não um grupo) para usar o liquify." else "A camada está vazia: não há o que deformar.")
+                return
+            }
+            refreshAll()
+        }
         if (t == Tool.Transform && !_state.value.transforming) {
             if (!e.transformBegin()) {
-                showMessage(if (_state.value.hasSelection) "Não há pixels dentro da seleção nesta camada." else "A camada está vazia: não há o que transformar.")
+                showMessage(when {
+                    _state.value.activeIsGroup -> "Grupos não podem ser transformados: escolha uma camada."
+                    _state.value.hasSelection -> "Não há pixels dentro da seleção nesta camada."
+                    else -> "A camada está vazia: não há o que transformar."
+                })
                 return
             }
             refreshAll()
@@ -294,6 +316,32 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         _frame.value++
     }
 
+    fun transformCorner(corner: Int, x: Float, y: Float) {
+        val mode = if (transformMode.value == TransformMode.Distort) 1 else 0
+        _engine.value?.transformCorner(corner, x, y, mode)
+        _transformBox.value = _engine.value?.transformBox()
+    }
+
+    // ------------------------------------------------------------------ liquify
+
+    fun liquifyDab(x: Float, y: Float, dx: Float, dy: Float) {
+        _engine.value?.liquifyDab(liquifyMode.value, x, y, dx, dy, liquifySize.value / 2f, liquifyStrength.value)
+    }
+
+    fun liquifyApply() {
+        _engine.value?.liquifyCommit()
+        tool.value = Tool.Brush
+        documentChanged()
+        _frame.value++
+    }
+
+    fun liquifyCancel() {
+        _engine.value?.liquifyCancel()
+        tool.value = Tool.Brush
+        refreshAll()
+        _frame.value++
+    }
+
     private fun afterTransformChange() {
         _transformBox.value = _engine.value?.transformBox()
         _frame.value++
@@ -315,15 +363,20 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         if (e.duplicateLayer(id) == 0) showMessage("Limite de camadas atingido.")
         afterEdit()
     }
-    /** `up` moves towards the top of the stack. */
+    /** `up` moves towards the top of the stack, entering/leaving groups on the way. */
     fun moveLayer(id: Int, up: Boolean) {
-        val list = _layers.value  // top first
-        val i = list.indexOfFirst { it.id == id }
-        if (i < 0) return
-        val fromBottom = list.size - 1 - i
-        _engine.value?.moveLayer(id, fromBottom + if (up) 1 else -1)
+        val e = _engine.value ?: return
+        if (up) e.moveLayerUp(id) else e.moveLayerDown(id)
         afterEdit()
     }
+    fun newGroup(id: Int) {
+        val e = _engine.value ?: return
+        if (e.newGroup(id) == 0) showMessage("Limite de camadas atingido.")
+        afterEdit()
+    }
+    fun ungroup(id: Int) { _engine.value?.ungroup(id); afterEdit() }
+    fun flattenGroup(id: Int) { _engine.value?.flattenGroup(id); afterEdit() }
+    fun toggleCollapsed(l: LayerInfo) { _engine.value?.setGroupCollapsed(l.id, !l.collapsed); refreshAll(); markDirty() }
     fun mergeDown(id: Int) { _engine.value?.mergeDown(id); afterEdit() }
     fun clearLayer(id: Int) { _engine.value?.clearLayer(id); afterEdit() }
     fun setLayerOpacity(id: Int, v: Float) { _engine.value?.setLayerOpacity(id, v); afterEdit(changedPixels = false) }
@@ -393,7 +446,14 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ history & view
 
-    fun undo() { _engine.value?.let { if (it.undo()) { if (tool.value == Tool.Transform) tool.value = Tool.Brush; afterEdit() } } }
+    fun undo() {
+        _engine.value?.let {
+            if (it.undo()) {
+                if (tool.value == Tool.Transform || tool.value == Tool.Liquify) tool.value = Tool.Brush
+                afterEdit()
+            }
+        }
+    }
     fun redo() { _engine.value?.let { if (it.redo()) afterEdit() } }
 
     fun viewAction(a: ViewAction) { _engine.value?.viewAction(a); _frame.value++; refreshState(); refreshTransformBox() }

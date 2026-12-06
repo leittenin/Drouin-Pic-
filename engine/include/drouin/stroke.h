@@ -44,6 +44,7 @@ public:
 private:
     // A point on the stabilized path. tilt is (x, y) tilt vector, speed in px/ms.
     struct P { Vec2 pos; float pressure; Vec2 tilt; float speed; };
+    float dirAngle_ = 0;     // current stroke direction (radians)
     static P lerp3(const P& a, const P& c, const P& b, float t);
 
     float shapedPressure(float p) const;

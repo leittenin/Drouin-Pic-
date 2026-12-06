@@ -76,6 +76,7 @@ void StrokeSampler::emitOne(const P& p) {
         round *= 1.0f - clamp01(brush_.tiltRoundness) * 0.8f * t;
         if (brush_.tiltFollowsAzimuth) angle = std::atan2(p.tilt.y, p.tilt.x) + kPi * 0.5f;
     }
+    if (brush_.angleFollowsStroke) angle = dirAngle_ + brush_.angle * (kPi / 180.0f);
     d.angle = angle;
     d.roundness = std::max(0.05f, round);
 
@@ -114,6 +115,7 @@ void StrokeSampler::emitSegment(P a, P control, P b) {
                 distSinceDab_ += remaining;
                 break;
             }
+            if (segLen > 1e-4f) dirAngle_ = std::atan2(cur.pos.y - prev.pos.y, cur.pos.x - prev.pos.x);
             done += need / std::max(segLen, 1e-6f);
             const float f = std::min(1.0f, done);
             P at;

@@ -66,6 +66,7 @@ bool saveDocument(const DocumentSnapshot& s, const std::string& path, std::strin
         lw.u32(l.id); lw.f32(l.opacity); lw.u8(l.visible ? 1 : 0);
         lw.u32(uint32_t(l.name.size())); lw.bytes(l.name.data(), l.name.size());
         lw.u8(uint8_t(l.blend)); lw.u8(l.alphaLock ? 1 : 0); lw.u8(l.clipped ? 1 : 0); lw.u8(l.hasMask ? 1 : 0);
+        lw.u8(l.isGroup ? 1 : 0); lw.u8(l.collapsed ? 1 : 0); lw.u32(l.parent);
         ok = ok && writeChunk(f, "LAYR", lw.buf);
         for (int pass = 0; pass < 2 && ok; ++pass) {
             const auto& tiles = pass == 0 ? l.tiles : l.mask;
@@ -148,6 +149,11 @@ std::unique_ptr<Document> loadDocument(const std::string& path, std::string* err
                 ld.alphaLock = r.u8() != 0;
                 ld.clipped = r.u8() != 0;
                 ld.hasMask = r.u8() != 0;
+            }
+            if (r.pos + 6 <= len) {  // version 3: groups
+                ld.isGroup = r.u8() != 0;
+                ld.collapsed = r.u8() != 0;
+                ld.parent = r.u32();
             }
             snap.layers.push_back(std::move(ld));
         } else if (!std::memcmp(type, "TILE", 4) || !std::memcmp(type, "MASK", 4)) {

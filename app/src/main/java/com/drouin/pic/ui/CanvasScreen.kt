@@ -11,6 +11,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,6 +56,8 @@ import com.drouin.pic.CanvasViewModel
 import com.drouin.pic.SaveStatus
 import com.drouin.pic.SelectShape
 import com.drouin.pic.Tool
+import com.drouin.pic.TransformMode
+import com.drouin.pic.engine.LiquifyMode
 import com.drouin.pic.canvas.CanvasView
 import com.drouin.pic.canvas.PrimaryAction
 import com.drouin.pic.engine.Engine
@@ -113,6 +117,7 @@ private fun CanvasHost(vm: CanvasViewModel, engine: Engine, onPreview: (FloatArr
                         SelectShape.Lasso -> PrimaryAction.SelectLasso
                     }
                     vm.tool.value == Tool.Transform -> PrimaryAction.MoveContent
+                    vm.tool.value == Tool.Liquify -> PrimaryAction.Liquify
                     else -> PrimaryAction.Draw
                 }
                 override fun onPrepareStroke(eraserTip: Boolean) = vm.prepareStroke(eraserTip)
@@ -125,6 +130,10 @@ private fun CanvasHost(vm: CanvasViewModel, engine: Engine, onPreview: (FloatArr
                 override fun onTransformGesture(fx: Float, fy: Float, tx: Float, ty: Float, scale: Float, dRot: Float) =
                     vm.transformGesture(fx, fy, tx, ty, scale, dRot)
                 override fun onPick(x: Float, y: Float) = vm.pickAt(x, y)
+                override fun transformHandles(): FloatArray? =
+                    if (vm.tool.value == Tool.Transform && vm.transformMode.value != TransformMode.Uniform) vm.transformBox.value else null
+                override fun onTransformCorner(corner: Int, x: Float, y: Float) = vm.transformCorner(corner, x, y)
+                override fun onLiquifyDab(x: Float, y: Float, dx: Float, dy: Float) = vm.liquifyDab(x, y, dx, dy)
             }).also { viewRef = it }
         },
     )
@@ -175,15 +184,17 @@ private fun SelectionPreview(points: FloatArray?) {
 @Composable
 private fun TransformOverlay(vm: CanvasViewModel) {
     val box by vm.transformBox.collectAsState()
+    val mode by vm.transformMode.collectAsState()
     val b = box ?: return
+    val handle = if (mode == TransformMode.Uniform) 6 else 11
     Canvas(Modifier.fillMaxSize()) {
         val path = Path().apply { moveTo(b[0], b[1]); lineTo(b[2], b[3]); lineTo(b[4], b[5]); lineTo(b[6], b[7]); close() }
         drawPath(path, Color.Black.copy(alpha = 0.5f), style = Stroke(3.dp.toPx()))
         drawPath(path, Dp.Accent, style = Stroke(1.5.dp.toPx()))
         for (i in 0 until 4) {
             val c = Offset(b[i * 2], b[i * 2 + 1])
-            drawCircle(Color.White, 6.dp.toPx(), c)
-            drawCircle(Dp.Accent, 6.dp.toPx(), c, style = Stroke(2.dp.toPx()))
+            drawCircle(Color.White, handle.dp.toPx(), c)
+            drawCircle(Dp.Accent, handle.dp.toPx(), c, style = Stroke(2.dp.toPx()))
         }
     }
 }
@@ -305,6 +316,7 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
             }
             if (!immersive && tool == Tool.Select && panel == Panel.None && !picking) SelectionBar(vm)
             if (!immersive && tool == Tool.Transform && state.transforming) TransformBar(vm)
+            if (!immersive && tool == Tool.Liquify && state.liquifying) LiquifyBar(vm)
             AnimatedVisibility(!immersive, enter = fadeIn() + slideInVertically { it }, exit = fadeOut() + slideOutVertically { it }) {
                 Row(
                     Modifier.clip(RoundedCornerShape(28.dp)).background(Dp.Surface)
@@ -312,7 +324,7 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                         .padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ToolButton(Glyph.Undo, { vm.undo() }, enabled = state.canUndo || state.transforming)
+                    ToolButton(Glyph.Undo, { vm.undo() }, enabled = state.canUndo || state.transforming || state.liquifying)
                     ToolButton(Glyph.Redo, { vm.redo() }, enabled = state.canRedo)
                     Divider()
                     ToolButton(Glyph.Brush, {
@@ -324,7 +336,7 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                         else { vm.setTool(Tool.Eraser); if (panel != Panel.None) panel = Panel.Brush }
                     }, active = tool == Tool.Eraser)
                     ToolButton(Glyph.Select, { vm.setTool(Tool.Select); panel = Panel.None }, active = tool == Tool.Select)
-                    ToolButton(Glyph.Transform, { vm.setTool(Tool.Transform); panel = Panel.None }, active = tool == Tool.Transform)
+                    ToolButton(Glyph.Transform, { vm.setTool(Tool.Transform); panel = Panel.None }, active = tool == Tool.Transform || tool == Tool.Liquify)
                     Divider()
                     ToolButton(Glyph.Layers, { panel = if (panel == Panel.Layers) Panel.None else Panel.Layers }, active = panel == Panel.Layers)
                     ColorButton(Color(color.rgb.toArgb()), active = panel == Panel.Color) {
@@ -382,14 +394,61 @@ private fun SelectionBar(vm: CanvasViewModel) {
 
 @Composable
 private fun TransformBar(vm: CanvasViewModel) {
-    ContextBar {
-        IconAction(Glyph.FlipH, "Espelhar") { vm.transformFlipH() }
-        IconAction(Glyph.FlipV, "Virar") { vm.transformFlipV() }
-        IconAction(Glyph.Undo, "Redefinir") { vm.transformReset() }
-        Spacer(Modifier.weight(1f))
-        SmallButton("Cancelar", Modifier.width(88.dp)) { vm.transformCancel() }
-        Spacer(Modifier.width(6.dp))
-        SmallButton("Aplicar", Modifier.width(88.dp), accent = true) { vm.transformApply() }
+    val mode by vm.transformMode.collectAsState()
+    Column(
+        Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(bottom = 10.dp)
+            .clip(RoundedCornerShape(20.dp)).background(Dp.Surface)
+            .border(1.dp, Dp.Hairline, RoundedCornerShape(20.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Segmented(TransformMode.entries.map { it.label }, mode.ordinal, { vm.transformMode.value = TransformMode.entries[it] }, Modifier.fillMaxWidth())
+        BasicText(
+            when (mode) {
+                TransformMode.Uniform -> "Arraste para mover; com dois dedos, escale e gire."
+                TransformMode.Free -> "Arraste um canto para esticar; o canto oposto fica parado."
+                TransformMode.Distort -> "Arraste cada canto livremente para criar perspectiva."
+            },
+            style = Dp.small, modifier = Modifier.padding(start = 4.dp),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconAction(Glyph.FlipH, "Espelhar") { vm.transformFlipH() }
+            IconAction(Glyph.FlipV, "Virar") { vm.transformFlipV() }
+            IconAction(Glyph.Undo, "Redefinir") { vm.transformReset() }
+            IconAction(Glyph.Swirl, "Liquify") { vm.setTool(Tool.Liquify) }
+            Spacer(Modifier.weight(1f))
+            SmallButton("Cancelar", Modifier.width(84.dp)) { vm.transformCancel() }
+            Spacer(Modifier.width(6.dp))
+            SmallButton("Aplicar", Modifier.width(84.dp), accent = true) { vm.transformApply() }
+        }
+    }
+}
+
+@Composable
+private fun LiquifyBar(vm: CanvasViewModel) {
+    val mode by vm.liquifyMode.collectAsState()
+    val size by vm.liquifySize.collectAsState()
+    val strength by vm.liquifyStrength.collectAsState()
+    Column(
+        Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(bottom = 10.dp)
+            .clip(RoundedCornerShape(20.dp)).background(Dp.Surface)
+            .border(1.dp, Dp.Hairline, RoundedCornerShape(20.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            LiquifyMode.entries.forEach { m -> Chip(m.label, selected = m == mode) { vm.liquifyMode.value = m } }
+        }
+        PillSlider("Tamanho", (size - 20f) / 580f, "${size.roundToInt()} px", { vm.liquifySize.value = 20f + it * 580f })
+        PillSlider("Força", strength, pct(strength), { vm.liquifyStrength.value = it.coerceAtLeast(0.05f) })
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            GlyphIcon(Glyph.Swirl, Dp.Accent)
+            Spacer(Modifier.width(8.dp))
+            BasicText("Liquify", style = Dp.label, modifier = Modifier.weight(1f))
+            SmallButton("Cancelar", Modifier.width(84.dp)) { vm.liquifyCancel() }
+            Spacer(Modifier.width(6.dp))
+            SmallButton("Aplicar", Modifier.width(84.dp), accent = true) { vm.liquifyApply() }
+        }
     }
 }
 

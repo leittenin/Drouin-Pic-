@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import com.drouin.pic.CanvasViewModel
 import com.drouin.pic.Hsv
 import com.drouin.pic.Tool
+import com.drouin.pic.engine.BLEND_MENU
 import com.drouin.pic.engine.BlendMode
 import com.drouin.pic.engine.BrushLibrary
 import com.drouin.pic.engine.BrushSettings
@@ -242,6 +243,16 @@ fun BrushSettingsEditor(s: BrushSettings, isEraser: Boolean, onChange: ((BrushSe
         PillSlider("Variação de opacidade", s.opacityJitter, pct(s.opacityJitter), { v -> onChange { it.copy(opacityJitter = v) } })
         PillSlider("Variação de ângulo", s.angleJitter, pct(s.angleJitter), { v -> onChange { it.copy(angleJitter = v) } })
         PillSlider("Carimbos por passo", (s.dabsPerStep - 1) / 15f, "${s.dabsPerStep}", { v -> onChange { it.copy(dabsPerStep = 1 + (v * 15f).roundToInt()) } })
+        if (!isEraser) {
+            SectionLabel("Tinta úmida")
+            ToggleRow("Modo borrar (arrasta a cor da tela)", s.smudge) { on -> onChange { it.copy(smudge = on) } }
+            if (!s.smudge) {
+                PillSlider("Mistura com a tela", s.wetMix, pct(s.wetMix), { v -> onChange { it.copy(wetMix = v) } })
+                PillSlider("Duração da tinta", s.paintLoad, if (s.paintLoad >= 0.995f) "infinita" else pct(s.paintLoad), { v -> onChange { it.copy(paintLoad = v) } })
+            }
+        }
+        PillSlider("Cerdas", s.bristles, pct(s.bristles), { v -> onChange { it.copy(bristles = v) } })
+        ToggleRow("Ponta acompanha o traço", s.angleFollowsStroke) { on -> onChange { it.copy(angleFollowsStroke = on) } }
     }
 }
 
@@ -413,12 +424,25 @@ fun LayersPanel(vm: CanvasViewModel, onImport: () -> Unit) {
             ToolButton(Glyph.Image, onImport)
             ToolButton(Glyph.Plus, { vm.newLayer() }, enabled = layers.size < 100)
         }
+        val byId = layers.associateBy { it.id }
+        fun hidden(l: LayerInfo): Boolean {  // inside a collapsed group?
+            var p = l.parent
+            var guard = 0
+            while (p != 0 && guard++ < 32) {
+                val g = byId[p] ?: return false
+                if (g.collapsed) return true
+                p = g.parent
+            }
+            return false
+        }
         Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             layers.forEachIndexed { i, l ->
+                if (hidden(l)) return@forEachIndexed
                 LayerRow(l, thumbs[l.id], expanded == l.id,
                     onTap = { vm.selectLayer(l.id) },
                     onEye = { vm.setLayerVisible(l.id, !l.visible) },
-                    onMore = { expanded = if (expanded == l.id) null else l.id; vm.selectLayer(l.id) })
+                    onMore = { expanded = if (expanded == l.id) null else l.id; vm.selectLayer(l.id) },
+                    onToggleGroup = { vm.toggleCollapsed(l) })
                 if (expanded == l.id) LayerOptions(vm, l, isTop = i == 0, isBottom = i == layers.size - 1, paintingMask = state.paintingMask)
             }
         }
@@ -426,20 +450,32 @@ fun LayersPanel(vm: CanvasViewModel, onImport: () -> Unit) {
 }
 
 @Composable
-private fun LayerRow(l: LayerInfo, thumb: ImageBitmap?, expanded: Boolean, onTap: () -> Unit, onEye: () -> Unit, onMore: () -> Unit) {
+private fun LayerRow(
+    l: LayerInfo, thumb: ImageBitmap?, expanded: Boolean, onTap: () -> Unit, onEye: () -> Unit, onMore: () -> Unit,
+    onToggleGroup: () -> Unit,
+) {
     val tap by rememberUpdatedState(onTap)
+    val toggle by rememberUpdatedState(onToggleGroup)
     Row(
         Modifier.fillMaxWidth().height(60.dp).clip(RoundedCornerShape(14.dp))
             .background(if (l.active) Dp.AccentSoft else Color.Transparent)
             .pointerInput(l.id) { detectTapGestures { tap() } }
-            .padding(start = if (l.clipped) 22.dp else 8.dp, end = 4.dp),
+            .padding(start = (8 + l.depth * 18 + if (l.clipped) 14 else 0).dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (l.isGroup) {
+            Box(Modifier.size(28.dp).pointerInput(l.id) { detectTapGestures { toggle() } }, contentAlignment = Alignment.Center) {
+                GlyphIcon(if (l.collapsed) Glyph.ChevronRight else Glyph.ChevronDown, Dp.TextMuted, Modifier.size(18.dp))
+            }
+        }
         if (l.clipped) GlyphIcon(Glyph.Clip, Dp.TextMuted, Modifier.size(16.dp))
         Box(Modifier.size(46.dp).clip(RoundedCornerShape(8.dp)).border(1.dp, Dp.Hairline, RoundedCornerShape(8.dp))) {
             Checker(Modifier.fillMaxSize())
             Box(Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.06f)))
             if (thumb != null) Image(thumb, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            if (l.isGroup) Box(Modifier.align(Alignment.BottomEnd).padding(2.dp).clip(RoundedCornerShape(5.dp)).background(Dp.Surface).padding(2.dp)) {
+                GlyphIcon(Glyph.Folder, Dp.Text, Modifier.size(14.dp))
+            }
         }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
@@ -447,6 +483,7 @@ private fun LayerRow(l: LayerInfo, thumb: ImageBitmap?, expanded: Boolean, onTap
             val info = buildList {
                 if (l.blend != BlendMode.Normal) add(l.blend.label)
                 if (l.opacity < 0.999f) add(pct(l.opacity))
+                if (l.isGroup) add(if (l.collapsed) "grupo · recolhido" else "grupo")
                 if (l.hasMask) add("máscara")
                 if (l.alphaLock) add("transparência bloqueada")
             }.joinToString(" · ")
@@ -480,7 +517,20 @@ private fun LayerOptions(vm: CanvasViewModel, l: LayerInfo, isTop: Boolean, isBo
         }
         PillSlider("Opacidade", l.opacity, pct(l.opacity), { v -> vm.setLayerOpacity(l.id, v) })
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            BlendMode.entries.forEach { m -> Chip(m.label, selected = l.blend == m) { vm.setLayerBlend(l.id, m) } }
+            BLEND_MENU.forEach { m -> Chip(m.label, selected = l.blend == m) { vm.setLayerBlend(l.id, m) } }
+        }
+        if (l.isGroup) {
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                IconAction(Glyph.Check, "Renomear") { if (renaming) { vm.renameLayer(l.id, name); renaming = false } else { name = l.name; renaming = true } }
+                IconAction(Glyph.Copy, "Duplicar") { vm.duplicateLayer(l.id) }
+                IconAction(Glyph.Up, "Subir", enabled = !isTop) { vm.moveLayer(l.id, up = true) }
+                IconAction(Glyph.Down, "Descer") { vm.moveLayer(l.id, up = false) }
+                IconAction(Glyph.Merge, "Achatar") { vm.flattenGroup(l.id) }
+                IconAction(Glyph.Folder, "Desagrupar") { vm.ungroup(l.id) }
+                IconAction(Glyph.Trash, "Excluir", danger = true) { vm.deleteLayer(l.id) }
+            }
+            BasicText("Excluir um grupo apaga tudo o que está dentro dele (dá para desfazer).", style = Dp.small, modifier = Modifier.padding(start = 4.dp))
+            return@Column
         }
         ToggleRow("Bloquear transparência", l.alphaLock) { vm.setLayerAlphaLock(l.id, it) }
         if (!isBottom) ToggleRow("Máscara de recorte (usar camada de baixo)", l.clipped) { vm.setLayerClipped(l.id, it) }
@@ -491,9 +541,10 @@ private fun LayerOptions(vm: CanvasViewModel, l: LayerInfo, isTop: Boolean, isBo
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             IconAction(Glyph.Check, "Renomear") { if (renaming) { vm.renameLayer(l.id, name); renaming = false } else { name = l.name; renaming = true } }
             IconAction(Glyph.Copy, "Duplicar") { vm.duplicateLayer(l.id) }
+            IconAction(Glyph.Group, "Agrupar") { vm.newGroup(l.id) }
             IconAction(Glyph.Merge, "Mesclar", enabled = !isBottom) { vm.mergeDown(l.id) }
-            IconAction(Glyph.Up, "Subir", enabled = !isTop) { vm.moveLayer(l.id, up = true) }
-            IconAction(Glyph.Down, "Descer", enabled = !isBottom) { vm.moveLayer(l.id, up = false) }
+            IconAction(Glyph.Up, "Subir", enabled = !isTop || l.parent != 0) { vm.moveLayer(l.id, up = true) }
+            IconAction(Glyph.Down, "Descer", enabled = !isBottom || l.parent != 0) { vm.moveLayer(l.id, up = false) }
             if (l.hasMask) {
                 IconAction(Glyph.Mask, "Aplicar") { vm.applyMask(l.id) }
                 IconAction(Glyph.Close, "Sem másc.") { vm.deleteMask(l.id) }

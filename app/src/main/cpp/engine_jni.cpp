@@ -145,16 +145,6 @@ Affine viewAffine(const ViewTransform& v) {  // canvas -> screen as an affine ma
     a.tx = o.x; a.ty = o.y;
     return a;
 }
-Affine compose(const Affine& p, const Affine& q) {  // p after q
-    Affine r;
-    r.a = p.a * q.a + p.c * q.b;
-    r.b = p.b * q.a + p.d * q.b;
-    r.c = p.a * q.c + p.c * q.d;
-    r.d = p.b * q.c + p.d * q.d;
-    r.tx = p.a * q.tx + p.c * q.ty + p.tx;
-    r.ty = p.b * q.tx + p.d * q.ty + p.ty;
-    return r;
-}
 }  // namespace
 
 extern "C" {
@@ -355,15 +345,18 @@ Java_com_drouin_pic_engine_NativeEngine_nativeRedo(JNIEnv*, jobject, jlong h) {
 }
 
 // Returns [canUndo, canRedo, zoom, rotationRadians, canvasW, canvasH, mirrored, prediction,
-//          hasSelection, transformActive, paintingMask, activeLayerHasMask, layerCount, activeLayerId]
+//          hasSelection, transformActive, paintingMask, activeLayerHasMask, layerCount, activeLayerId,
+//          liquifyActive, activeIsGroup]
 JNIEXPORT jfloatArray JNICALL
 Java_com_drouin_pic_engine_NativeEngine_nativeState(JNIEnv* env, jobject, jlong h) {
     auto* c = ctx(h);
-    float v[14];
+    float v[16];
     {
         std::lock_guard<std::mutex> lock(c->docMutex);
         c->drainLocked();
         Document& d = *c->doc;
+        v[14] = d.liquifyActive() ? 1.f : 0.f;
+        v[15] = (d.activeLayer() && d.activeLayer()->isGroup()) ? 1.f : 0.f;
         v[0] = d.canUndo() ? 1.f : 0.f;
         v[1] = d.canRedo() ? 1.f : 0.f;
         v[4] = float(d.width());
@@ -380,8 +373,8 @@ Java_com_drouin_pic_engine_NativeEngine_nativeState(JNIEnv* env, jobject, jlong 
         v[6] = c->view.mirrored() ? 1.f : 0.f;
         v[7] = c->predictionOn ? 1.f : 0.f;
     }
-    jfloatArray out = env->NewFloatArray(14);
-    env->SetFloatArrayRegion(out, 0, 14, v);
+    jfloatArray out = env->NewFloatArray(16);
+    env->SetFloatArrayRegion(out, 0, 16, v);
     return out;
 }
 
@@ -472,12 +465,19 @@ Java_com_drouin_pic_engine_NativeEngine_nativeLayers(JNIEnv* env, jobject, jlong
         const uint32_t active = c->doc->activeLayerId();
         for (int i = int(layers.size()) - 1; i >= 0; --i) {
             const Layer& l = *layers[i];
-            char buf[160];
+            int depth = 0;
+            for (uint32_t p = l.parent(); p != 0 && depth < 32; ++depth) {
+                const Layer* g = c->doc->layerById(p);
+                p = g ? g->parent() : 0;
+            }
+            char buf[260];
             snprintf(buf, sizeof buf, "{\"id\":%u,\"opacity\":%.4f,\"visible\":%s,\"blend\":%d,\"alphaLock\":%s,"
-                     "\"clipped\":%s,\"mask\":%s,\"active\":%s,\"name\":\"",
+                     "\"clipped\":%s,\"mask\":%s,\"active\":%s,\"group\":%s,\"collapsed\":%s,\"parent\":%u,"
+                     "\"depth\":%d,\"name\":\"",
                      l.id(), l.opacity(), l.visible() ? "true" : "false", int(l.blend()),
                      l.alphaLocked() ? "true" : "false", l.clipped() ? "true" : "false",
-                     l.hasMask() ? "true" : "false", l.id() == active ? "true" : "false");
+                     l.hasMask() ? "true" : "false", l.id() == active ? "true" : "false",
+                     l.isGroup() ? "true" : "false", l.collapsed() ? "true" : "false", l.parent(), depth);
             json += buf;
             json += jsonEscape(l.name());
             json += "\"}";
@@ -517,6 +517,12 @@ Java_com_drouin_pic_engine_NativeEngine_nativeLayerAction(JNIEnv*, jobject, jlon
         case 12: return d.addMask(lid) ? 1 : 0;
         case 13: return d.deleteMask(lid) ? 1 : 0;
         case 14: return d.applyMask(lid) ? 1 : 0;
+        case 15: return d.moveLayerUp(lid) ? 1 : 0;
+        case 16: return d.moveLayerDown(lid) ? 1 : 0;
+        case 17: return jint(d.newGroup(lid));
+        case 18: return d.ungroup(lid) ? 1 : 0;
+        case 19: return d.flattenGroup(lid) ? 1 : 0;
+        case 20: d.setGroupCollapsed(lid, intArg != 0); return 1;
         default: return 0;
     }
 }
@@ -637,9 +643,10 @@ Java_com_drouin_pic_engine_NativeEngine_nativeTransformGesture(JNIEnv*, jobject,
     g.a = cs; g.b = sn; g.c = -sn; g.d = cs;
     g.tx = tx - (cs * fx - sn * fy);
     g.ty = ty - (sn * fx + cs * fy);
-    const Affine V = viewAffine(view);
-    const Affine T = compose(V.inverse(), compose(g, compose(V, c->doc->transform())));
-    c->doc->setTransform(T);
+    const Homography V = Homography::fromAffine(viewAffine(view));
+    const Homography G = Homography::fromAffine(g);
+    // canvas -> (T) -> canvas -> (V) screen -> (G) screen -> (V^-1) canvas
+    c->doc->setTransform(c->doc->transform().then(V).then(G).then(V.inverse()));
 }
 
 // op: 0 flip horizontal, 1 flip vertical, 2 reset, 3 commit, 4 cancel
@@ -660,12 +667,51 @@ Java_com_drouin_pic_engine_NativeEngine_nativeTransformOp(JNIEnv*, jobject, jlon
         std::lock_guard<std::mutex> q(c->queueMutex);
         view = c->view;
     }
-    const Affine V = viewAffine(view);
+    const Homography V = Homography::fromAffine(viewAffine(view));
     const Vec2 sc = V.apply(centre);
     Affine f;  // screen-space flip around sc
     if (op == 0) { f.a = -1; f.tx = 2 * sc.x; }
     else { f.d = -1; f.ty = 2 * sc.y; }
-    d.setTransform(compose(V.inverse(), compose(f, compose(V, d.transform()))));
+    d.setTransform(d.transform().then(V).then(Homography::fromAffine(f)).then(V.inverse()));
+}
+
+// Drags corner `i` (0 top-left, 1 top-right, 2 bottom-right, 3 bottom-left of the
+// content box) to a screen point. mode 0 = free (stretch: the opposite corner stays,
+// the box keeps its shape), mode 1 = distort (only that corner moves: perspective).
+JNIEXPORT void JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeTransformCorner(JNIEnv*, jobject, jlong h, jint i, jfloat sx, jfloat sy,
+                                                               jint mode) {
+    auto* c = ctx(h);
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    Document& d = *c->doc;
+    if (!d.transformActive() || i < 0 || i > 3) return;
+    Vec2 target;
+    {
+        std::lock_guard<std::mutex> q(c->queueMutex);
+        target = c->view.screenToCanvas({sx, sy});
+    }
+    const CanvasRect b = d.floatingBounds();
+    const Vec2 src[4] = {{b.x0, b.y0}, {b.x1, b.y0}, {b.x1, b.y1}, {b.x0, b.y1}};
+    const Homography& T = d.transform();
+    if (mode == 1) {
+        Vec2 quad[4];
+        for (int k = 0; k < 4; ++k) quad[k] = T.apply(src[k]);
+        quad[i] = target;
+        d.setTransformQuad(quad);
+        return;
+    }
+    // Free: in the content's own space, rebuild the box from the opposite corner to
+    // where the dragged corner now falls, then keep the current transform on top.
+    const Vec2 o = src[(i + 2) % 4];
+    const Vec2 p = T.inverse().apply(target);
+    if (std::fabs(p.x - o.x) < 2 || std::fabs(p.y - o.y) < 2) return;
+    // Scale (and possibly mirror) the box so that src[i] lands on p with o fixed.
+    Affine sAff;
+    sAff.a = (p.x - o.x) / (src[i].x - o.x);
+    sAff.d = (p.y - o.y) / (src[i].y - o.y);
+    sAff.tx = o.x - sAff.a * o.x;
+    sAff.ty = o.y - sAff.d * o.y;
+    d.setTransform(Homography::fromAffine(sAff).then(T));
 }
 
 // Returns [active, x0,y0, x1,y1, x2,y2, x3,y3] — the content box corners on screen.
@@ -677,7 +723,7 @@ Java_com_drouin_pic_engine_NativeEngine_nativeTransformBox(JNIEnv* env, jobject,
         std::lock_guard<std::mutex> lock(c->docMutex);
         if (c->doc->transformActive()) {
             const CanvasRect b = c->doc->floatingBounds();
-            const Affine& t = c->doc->transform();
+            const Homography& t = c->doc->transform();
             std::lock_guard<std::mutex> q(c->queueMutex);
             const Vec2 pts[4] = {{b.x0, b.y0}, {b.x1, b.y0}, {b.x1, b.y1}, {b.x0, b.y1}};
             v[0] = 1;
@@ -709,6 +755,50 @@ Java_com_drouin_pic_engine_NativeEngine_nativePickColor(JNIEnv*, jobject, jlong 
     const Color col = c->doc->samplePixel(int(std::floor(p.x)), int(std::floor(p.y)));
     auto to = [](float v) { return uint32_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
     return jint(0xFF000000u | (to(col.r) << 16) | (to(col.g) << 8) | to(col.b));
+}
+
+JNIEXPORT void JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeSetBrushWet(JNIEnv*, jobject, jlong h, jfloat wetMix, jfloat paintLoad,
+                                                           jboolean smudge, jfloat bristles, jboolean followStroke) {
+    auto* c = ctx(h);
+    std::lock_guard<std::mutex> q(c->queueMutex);
+    BrushParams& p = c->brush;
+    p.wetMix = wetMix;
+    p.paintLoad = paintLoad;
+    p.smudge = smudge;
+    p.bristles = bristles;
+    p.angleFollowsStroke = followStroke;
+}
+
+// op: 0 begin (returns 1 on success), 1 commit, 2 cancel
+JNIEXPORT jint JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeLiquify(JNIEnv*, jobject, jlong h, jint op) {
+    auto* c = ctx(h);
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    c->drainLocked();
+    if (op == 0) return c->doc->beginLiquify() ? 1 : 0;
+    if (op == 1) c->doc->commitLiquify();
+    if (op == 2) c->doc->cancelLiquify();
+    return 1;
+}
+
+// A liquify dab from screen input: position, movement since last dab, radius (screen px).
+JNIEXPORT void JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeLiquifyDab(JNIEnv*, jobject, jlong h, jint mode, jfloat sx, jfloat sy,
+                                                          jfloat sdx, jfloat sdy, jfloat radius, jfloat strength) {
+    auto* c = ctx(h);
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    if (!c->doc->liquifyActive()) return;
+    Vec2 p, prev;
+    float zoom;
+    {
+        std::lock_guard<std::mutex> q(c->queueMutex);
+        p = c->view.screenToCanvas({sx, sy});
+        prev = c->view.screenToCanvas({sx - sdx, sy - sdy});
+        zoom = c->view.zoom();
+    }
+    c->doc->liquifyDab(LiquifyMode(std::clamp(mode, 0, 5)), p.x, p.y, p.x - prev.x, p.y - prev.y,
+                       radius / std::max(zoom, 1e-3f), strength);
 }
 
 }  // extern "C"

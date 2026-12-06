@@ -1,5 +1,6 @@
 // Engine unit tests and a small benchmark. Run on the host:
 //   cmake -S engine -B build-engine -DDROUIN_BUILD_TESTS=ON && cmake --build build-engine && ./build-engine/engine_tests
+#include "drouin/blend.h"
 #include "drouin/document.h"
 #include "drouin/fileio.h"
 #include "drouin/view.h"
@@ -589,6 +590,222 @@ static void testFileV2() {
     }
 }
 
+
+static Color mix1(BlendMode m, float s, float b) {
+    float out[3]; const float S[3] = {s, s, s}, B[3] = {b, b, b};
+    blendStraight(m, S, B, out);
+    return {out[0], out[1], out[2], 1};
+}
+
+static void testAdvancedBlend() {
+    std::puts("modos avançados (fórmulas W3C) e Clarear exato");
+    NEAR(mix1(BlendMode::Overlay, 0.5f, 0.25f).r, 0.25, 1e-5);
+    NEAR(mix1(BlendMode::Overlay, 0.5f, 0.75f).r, 0.75, 1e-5);
+    NEAR(mix1(BlendMode::HardLight, 0.25f, 0.5f).r, 0.25, 1e-5);
+    NEAR(mix1(BlendMode::SoftLight, 0.5f, 0.3f).r, 0.3, 1e-5);   // 50% grey is neutral
+    NEAR(mix1(BlendMode::Darken, 0.2f, 0.7f).r, 0.2, 1e-6);
+    NEAR(mix1(BlendMode::Difference, 0.2f, 0.7f).r, 0.5, 1e-6);
+    NEAR(mix1(BlendMode::Exclusion, 0.5f, 0.5f).r, 0.5, 1e-6);
+    NEAR(mix1(BlendMode::ColorDodge, 0.5f, 0.25f).r, 0.5, 1e-6);
+    NEAR(mix1(BlendMode::ColorBurn, 0.5f, 0.75f).r, 0.5, 1e-6);
+    NEAR(mix1(BlendMode::LinearBurn, 0.5f, 0.75f).r, 0.25, 1e-6);
+    NEAR(mix1(BlendMode::Subtract, 0.25f, 0.75f).r, 0.5, 1e-6);
+    NEAR(mix1(BlendMode::Divide, 0.5f, 0.25f).r, 0.5, 1e-6);
+    // Luminosity of grey onto red keeps... a grey-luminance red
+    const float red[3] = {1, 0, 0}, grey[3] = {0.5f, 0.5f, 0.5f};
+    float o[3];
+    blendStraight(BlendMode::Color, red, grey, o);   // red hue at grey's luminance
+    NEAR(0.3f * o[0] + 0.59f * o[1] + 0.11f * o[2], 0.5, 1e-3);
+    CHECK(o[0] > o[1] && o[0] > o[2]);
+    blendStraight(BlendMode::Luminosity, grey, red, o);  // red at grey's luminance
+    NEAR(0.3f * o[0] + 0.59f * o[1] + 0.11f * o[2], 0.5, 1e-3);
+    // full document: Lighten over a soft edge is now exact (no GL_MAX approximation)
+    Document doc(200, 200, {0.6f, 0.6f, 0.6f, 1});
+    const uint32_t top = doc.newLayer();
+    BrushParams soft = hardBlack(80); soft.hardness = 0; soft.color = {0.2f, 0.2f, 0.2f, 1};
+    dot(doc, soft, 100, 100);
+    doc.setLayerBlend(top, BlendMode::Lighten);
+    NEAR(doc.samplePixel(100, 100).r, 0.6, 0.01);      // darker source never darkens with Lighten
+    NEAR(doc.samplePixel(125, 100).r, 0.6, 0.01);
+    doc.setLayerBlend(top, BlendMode::Overlay);
+    CHECK(doc.samplePixel(100, 100).r < 0.45f);
+}
+
+static void testGroups() {
+    std::puts("grupos: agrupar, mover para dentro/fora, isolamento, achatar, duplicar, arquivo");
+    Document doc(300, 300, {1, 1, 1, 1});
+    const uint32_t a = doc.activeLayerId();
+    BrushParams red = hardBlack(60); red.color = {1, 0, 0, 1};
+    dot(doc, red, 100, 100);
+    const uint32_t b = doc.newLayer();
+    BrushParams grey = hardBlack(60); grey.color = {0.5f, 0.5f, 0.5f, 1};
+    dot(doc, grey, 100, 100);
+    doc.setLayerBlend(b, BlendMode::Multiply);
+    const Color looseMul = doc.samplePixel(100, 100);
+    NEAR(looseMul.r, 0.5, 0.01); NEAR(looseMul.g, 0.0, 0.01);
+    // group the multiply layer alone: inside an isolated group it multiplies with nothing
+    const uint32_t g = doc.newGroup(b);
+    CHECK(g != 0 && doc.layers().size() == 3);
+    CHECK(doc.layerById(b)->parent() == g && doc.layers()[2]->id() == g);
+    Color iso = doc.samplePixel(100, 100);
+    NEAR(iso.r, 0.5, 0.01); NEAR(iso.g, 0.5, 0.01);   // grey over red (normal group)
+    doc.setLayerBlend(g, BlendMode::Multiply);
+    NEAR(doc.samplePixel(100, 100).r, 0.5, 0.01); NEAR(doc.samplePixel(100, 100).g, 0.0, 0.01);
+    doc.setLayerOpacity(g, 0.0f);
+    NEAR(doc.samplePixel(100, 100).g, 0.0, 0.01); CHECK(doc.samplePixel(100, 100).r > 0.99f);
+    doc.setLayerOpacity(g, 1.0f);
+    doc.setLayerVisible(g, false);
+    CHECK(doc.samplePixel(100, 100).r > 0.99f && doc.samplePixel(100, 100).g < 0.01f);
+    doc.setLayerVisible(g, true);
+    // move red layer up: it enters the group as its lowest child
+    CHECK(doc.moveLayerUp(a));
+    CHECK(doc.layerById(a)->parent() == g);
+    CHECK(doc.subtreeStart(doc.layerIndex(g)) == 0);
+    // move it down again: leaves the group
+    CHECK(doc.moveLayerDown(a));
+    CHECK(doc.layerById(a)->parent() == 0);
+    // move b up: it's the top child, so it leaves the group upwards
+    CHECK(doc.moveLayerUp(b));
+    CHECK(doc.layerById(b)->parent() == 0 && doc.layers().back()->id() == b);
+    doc.undo();
+    CHECK(doc.layerById(b)->parent() == g);
+    // duplicate the group: new ids, children follow
+    const uint32_t g2 = doc.duplicateLayer(g);
+    CHECK(g2 != 0 && doc.layers().size() == 5);
+    int children = 0;
+    for (auto& l : doc.layers()) if (l->parent() == g2) ++children;
+    CHECK(children == 1);
+    doc.undo();
+    // save/load keeps the tree
+    std::string err;
+    CHECK(saveDocument(doc.snapshot(), "/tmp/drouin_v3.dpic", &err));
+    auto l = loadDocument("/tmp/drouin_v3.dpic", &err);
+    CHECK(l && l->layers().size() == 3 && l->layers()[2]->isGroup() && l->layers()[1]->parent() == l->layers()[2]->id());
+    if (l) { NEAR(l->samplePixel(100, 100).r, doc.samplePixel(100, 100).r, 1e-5); NEAR(l->samplePixel(100, 100).g, doc.samplePixel(100, 100).g, 1e-5); }
+    // flatten: same look, one layer
+    const Color before = doc.samplePixel(100, 100);
+    CHECK(doc.flattenGroup(g));
+    CHECK(doc.layers().size() == 2 && !doc.layers()[1]->isGroup());
+    NEAR(doc.samplePixel(100, 100).r, before.r, 0.01); NEAR(doc.samplePixel(100, 100).g, before.g, 0.01);
+    doc.undo();
+    // ungroup
+    CHECK(doc.ungroup(g));
+    CHECK(doc.layers().size() == 2 && doc.layerById(b)->parent() == 0);
+    // deleting a group deletes its children but never the last paintable layer
+    const uint32_t g3 = doc.newGroup(b);
+    CHECK(doc.deleteLayer(g3) && doc.layers().size() == 1);
+    CHECK(!doc.deleteLayer(doc.layers()[0]->id()));
+    // painting on a group does nothing
+    Document d2(100, 100);
+    const uint32_t gg = d2.newGroup(d2.activeLayerId());
+    d2.setActiveLayer(gg);
+    dot(d2, red, 50, 50);
+    CHECK(!d2.canUndo() || d2.history().topLabel() != "Pincel");
+}
+
+static void testDistort() {
+    std::puts("distorção em perspectiva");
+    Homography id;
+    CHECK(id.isIdentity());
+    CanvasRect r{0, 0, 100, 100};
+    const Vec2 q[4] = {{10, 10}, {90, 20}, {80, 90}, {20, 80}};
+    Homography h = Homography::rectToQuad(r, q);
+    for (int i = 0; i < 4; ++i) {
+        const Vec2 c[4] = {{0, 0}, {100, 0}, {100, 100}, {0, 100}};
+        Vec2 p = h.apply(c[i]);
+        NEAR(p.x, q[i].x, 1e-3); NEAR(p.y, q[i].y, 1e-3);
+    }
+    Vec2 back = h.inverse().apply(h.apply({37, 61}));
+    NEAR(back.x, 37, 1e-3); NEAR(back.y, 61, 1e-3);
+    // squeeze the right side of a solid square: perspective trapezoid
+    Document doc(400, 400);
+    BrushParams big = hardBlack(200);
+    dot(doc, big, 200, 200);
+    CHECK(doc.beginTransform());
+    const CanvasRect b = doc.floatingBounds();
+    const Vec2 quad[4] = {{b.x0, b.y0}, {b.x1, b.y0 + 60}, {b.x1, b.y1 - 60}, {b.x0, b.y1}};
+    doc.setTransformQuad(quad);
+    CHECK(!doc.transform().isAffine());
+    const Vec2 bad[4] = {{b.x0, b.y0}, {b.x1, b.y1}, {b.x1, b.y0}, {b.x0, b.y1}};  // folded: rejected
+    doc.setTransformQuad(bad);
+    CHECK(!doc.transform().isAffine());
+    doc.commitTransform();
+    CHECK(doc.samplePixel(110, 200).r < 0.05f);                // left edge kept
+    CHECK(doc.samplePixel(290, 200).r < 0.05f);                // right middle kept
+    CHECK(doc.samplePixel(265, 135).r > 0.95f);                // top right squeezed away
+    doc.undo();
+    CHECK(doc.samplePixel(265, 135).r < 0.05f);
+}
+
+static void testLiquify() {
+    std::puts("liquify: empurrar, girar, contrair, restaurar sem embaçar");
+    Document doc(400, 400);
+    line(doc, hardBlack(10), {50, 200}, {350, 200});
+    CHECK(doc.beginLiquify());
+    for (int i = 0; i < 10; ++i) doc.liquifyDab(LiquifyMode::Push, 200, 200 + i * 4.0f, 0, 4, 60, 1.0f);
+    CHECK(doc.samplePixel(200, 200).r > 0.5f);   // line pushed away from its old place
+    bool moved = false;
+    for (int y = 205; y < 250; ++y) if (doc.samplePixel(200, y).r < 0.2f) moved = true;
+    CHECK(moved);
+    CHECK(doc.samplePixel(60, 200).r < 0.05f);   // outside the brush untouched
+    // restore brings it back exactly (resampled from the original)
+    for (int i = 0; i < 40; ++i) doc.liquifyDab(LiquifyMode::Restore, 200, 215, 0, 0, 90, 1.0f);
+    CHECK(doc.samplePixel(200, 200).r < 0.1f);
+    doc.liquifyDab(LiquifyMode::TwirlCW, 200, 200, 0, 0, 50, 1.0f);
+    doc.liquifyDab(LiquifyMode::Pinch, 120, 200, 0, 0, 40, 1.0f);
+    doc.commitLiquify();
+    CHECK(!doc.liquifyActive() && doc.history().topLabel() == "Liquify");
+    doc.undo();
+    CHECK(doc.samplePixel(200, 200).r < 0.05f && doc.samplePixel(120, 200).r < 0.05f);
+    // cancel restores
+    CHECK(doc.beginLiquify());
+    doc.liquifyDab(LiquifyMode::Push, 200, 200, 0, 30, 60, 1.0f);
+    doc.cancelLiquify();
+    CHECK(doc.samplePixel(200, 200).r < 0.05f);
+}
+
+static void testWetPaint() {
+    std::puts("tinta úmida, borrar e cerdas");
+    Document doc(400, 200);
+    BrushParams red = hardBlack(60); red.color = {1, 0, 0, 1};
+    line(doc, red, {40, 100}, {160, 100});
+    BrushParams blue = hardBlack(40); blue.color = {0, 0, 1, 1};
+    blue.wetMix = 0.8f; blue.paintLoad = 1.0f;
+    line(doc, blue, {100, 100}, {300, 100}, 1.0f, 60);
+    // blue picked up red while crossing it, and still carries some red beyond
+    Color c = doc.samplePixel(180, 100);
+    CHECK(c.r > 0.1f && c.b > 0.3f);
+    CHECK(doc.samplePixel(130, 100).r > 0.2f && doc.samplePixel(130, 100).b > 0.4f);  // mixed, purple
+    // dry blue on the same path is pure blue there
+    Document dry(400, 200);
+    line(dry, red, {40, 100}, {160, 100});
+    BrushParams pure = blue; pure.wetMix = 0;
+    line(dry, pure, {100, 100}, {300, 100}, 1.0f, 60);
+    CHECK(dry.samplePixel(200, 100).r < 0.02f);
+    // smudge drags red into white without adding colour
+    Document sm(400, 200);
+    line(sm, red, {40, 100}, {120, 100});
+    BrushParams smudge = hardBlack(40); smudge.smudge = true; smudge.opacity = 1;
+    line(sm, smudge, {80, 100}, {250, 100}, 1.0f, 60);
+    Color dragged = sm.samplePixel(170, 100);
+    CHECK(dragged.g < 0.9f && dragged.r > 0.9f);   // reddish, not white
+    // paint load runs out along the stroke
+    Document ld(800, 200);
+    BrushParams fade = hardBlack(30); fade.wetMix = 0.01f; fade.paintLoad = 0.0f;
+    line(ld, fade, {20, 100}, {780, 100}, 1.0f, 200);
+    CHECK(ld.samplePixel(40, 100).r < ld.samplePixel(760, 100).r);
+    // bristles make streaks across the tip
+    Document br(300, 300);
+    BrushParams bris = hardBlack(80); bris.bristles = 1.0f; bris.angleFollowsStroke = true;
+    line(br, bris, {50, 150}, {250, 150});
+    int lo = 255, hi = 0;
+    for (int y = 120; y < 180; ++y) {
+        int a = br.activeLayer()->tile({0, 0})->px[(y * 256 + 150) * 4 + 3];
+        lo = std::min(lo, a); hi = std::max(hi, a);
+    }
+    CHECK(hi - lo > 80);
+}
+
 static void benchmark() {
     std::puts("desempenho (referência no host)");
     Document doc(4000, 4000);
@@ -637,6 +854,11 @@ int main() {
     testTransform();
     testBrushTextures();
     testFileV2();
+    testAdvancedBlend();
+    testGroups();
+    testDistort();
+    testLiquify();
+    testWetPaint();
     benchmark();
     std::printf("\n%d verificações, %d falhas\n", g_passed + g_failed, g_failed);
     return g_failed ? 1 : 0;

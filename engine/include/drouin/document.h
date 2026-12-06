@@ -50,6 +50,22 @@ struct Affine {
 
 struct CanvasRect { float x0 = 0, y0 = 0, x1 = 0, y1 = 0; bool empty() const { return x1 <= x0 || y1 <= y0; } };
 
+// Projective map (row-major 3x3): x' = (m0 x + m1 y + m2) / (m6 x + m7 y + m8), same for y'
+// with m3..m5. Affine maps are the special case m6 = m7 = 0, m8 = 1.
+struct Homography {
+    float m[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    static Homography fromAffine(const Affine& a);
+    // Maps the rectangle's corners (x0,y0),(x1,y0),(x1,y1),(x0,y1) onto quad[0..3].
+    static Homography rectToQuad(const CanvasRect& r, const Vec2 quad[4]);
+    Vec2 apply(Vec2 p) const;
+    Homography inverse() const;
+    Homography then(const Homography& next) const;  // next ∘ this
+    bool isIdentity() const;
+    bool isAffine() const { return m[6] == 0 && m[7] == 0 && m[8] == 1; }
+};
+
+enum class LiquifyMode : uint8_t { Push = 0, TwirlCW = 1, TwirlCCW = 2, Pinch = 3, Expand = 4, Restore = 5 };
+
 enum class SelectMode : uint8_t { Replace = 0, Add = 1, Subtract = 2 };
 
 // Selection: an 8-bit coverage mask (value in the alpha byte of each tile; a
@@ -83,6 +99,9 @@ struct DocumentSnapshot {
         bool alphaLock = false;
         bool clipped = false;
         bool hasMask = false;
+        bool isGroup = false;
+        bool collapsed = false;
+        uint32_t parent = 0;
         std::vector<std::pair<TileKey, TilePtr>> tiles;
         std::vector<std::pair<TileKey, TilePtr>> mask;
     };
@@ -118,7 +137,18 @@ public:
     uint32_t newLayer();                        // above the active layer; 0 if at the limit
     bool deleteLayer(uint32_t id);              // keeps at least one layer
     uint32_t duplicateLayer(uint32_t id);
-    bool moveLayer(uint32_t id, int toIndex);
+    bool moveLayer(uint32_t id, int toIndex);   // plain reorder (top-level only use)
+    // Moves a layer/group one step up or down among its siblings, entering and
+    // leaving groups along the way like a layer panel does.
+    bool moveLayerUp(uint32_t id);
+    bool moveLayerDown(uint32_t id);
+    uint32_t newGroup(uint32_t aroundId);        // wraps the item in a new group
+    bool ungroup(uint32_t groupId);
+    bool flattenGroup(uint32_t groupId);          // group -> one layer with the same look
+    void setGroupCollapsed(uint32_t groupId, bool v);
+    // Index of the first (lowest) item of a group's block; the item itself otherwise.
+    int subtreeStart(int index) const;
+    bool isDescendantOf(const Layer& l, uint32_t groupId) const;
     bool mergeDown(uint32_t id);
     bool clearLayer(uint32_t id);
     void setLayerName(uint32_t id, const std::string& name);
@@ -162,14 +192,26 @@ public:
 
     // ---- Transform (move / scale / rotate / flip the active layer or selection) ----
     bool beginTransform();
-    void setTransform(const Affine& t) { if (xform_) xform_->matrix = t; }
-    const Affine& transform() const { static Affine id; return xform_ ? xform_->matrix : id; }
+    void setTransform(const Affine& t) { if (xform_) xform_->matrix = Homography::fromAffine(t); }
+    void setTransform(const Homography& h) { if (xform_) xform_->matrix = h; }
+    // Distort: moves the content box corners to `quad` (canvas coordinates).
+    void setTransformQuad(const Vec2 quad[4]);
+    const Homography& transform() const { static Homography id; return xform_ ? xform_->matrix : id; }
     bool transformActive() const { return xform_ != nullptr; }
     CanvasRect floatingBounds() const { return xform_ ? xform_->bounds : CanvasRect{}; }
     const Layer& floating() const { return floating_; }
     uint32_t floatingAboveLayer() const { return xform_ ? xform_->layerId : 0; }
     void commitTransform();
     void cancelTransform();
+
+    // ---- Liquify (on the active layer; the result is always resampled from the
+    // original pixels through a displacement field, so it never gets blurrier) ----
+    bool beginLiquify();
+    // One brush dab at canvas (x, y); (dx, dy) = pen movement since the last dab.
+    void liquifyDab(LiquifyMode mode, float x, float y, float dx, float dy, float radius, float strength);
+    void commitLiquify();
+    void cancelLiquify();
+    bool liquifyActive() const { return liquify_ != nullptr; }
 
     // ---- History ----
     bool undo();
@@ -194,9 +236,10 @@ public:
 
 private:
     struct StrokeState;
+    struct LiquifyState;
     struct TransformState {
         uint32_t layerId = 0;
-        Affine matrix;
+        Homography matrix;
         CanvasRect bounds;
         std::shared_ptr<DocState> before;
     };
@@ -212,6 +255,7 @@ private:
 
     // painting (paint.cpp)
     void applyDab(const Dab& d);
+    void applyWetDab(const Dab& d);
     void applyOverlayDab(const Dab& d);
     uint8_t* strokeTile(TileKey k, const uint8_t** original, uint16_t** coverage);
 
@@ -222,6 +266,18 @@ private:
     void markLayerDirty(const Layer& l);
     void markDiff(const DocState& oldState);
     friend void swapEntryTiles(Document&, HistoryEntry&, Layer*);
+
+    // compositing (composite.cpp)
+    float baseAlphaAt(int idx, TileKey k, int i) const;
+    int clipBaseIndex(int idx) const;
+    bool sourceAt(int idx, TileKey k, int i, float s[4]) const;
+    void compositeRange(int lo, int hi, uint32_t parent, TileKey k, int i, float d[4]) const;
+    std::vector<std::pair<TileKey, TilePtr>> renderGroup(int idx) const;
+    bool moveBlock(int s, int e, int insertAt);  // moves layers_[s..e] so it starts at insertAt (pre-removal index)
+
+    // liquify (liquify.cpp)
+    void liquifyRender(int x0, int y0, int x1, int y1);
+    const DocState* liquifyBefore() const;
 
     // selection (selection.cpp)
     void rasterizeSelection(const std::vector<std::vector<Vec2>>& polys, SelectMode mode);
@@ -249,6 +305,7 @@ private:
     Selection sel_;
     Layer floating_{kFloatingLayerId, "flutuante"};
     std::unique_ptr<TransformState> xform_;
+    std::unique_ptr<LiquifyState> liquify_;
     uint32_t structureVersion_ = 1;
     uint32_t selectionVersion_ = 1;
 };

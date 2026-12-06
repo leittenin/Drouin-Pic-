@@ -1,21 +1,22 @@
-// OpenGL ES 3.0 renderer: shows the document's tiles with the current view.
+// OpenGL ES 3.0 renderer / compositor.
 //
-// Each painted tile is one 256x256 RGBA8 texture (premultiplied); masks are tiles
-// too. Only the rectangle of each tile that changed is re-uploaded. Mipmaps
-// (needed only when zoomed out) are rebuilt right away below 100% zoom, otherwise
-// when the stroke ends. Tiles outside the screen are culled.
+// Tiles: each painted tile is one 256x256 RGBA8 texture (premultiplied); masks are
+// tiles too. Only changed rectangles are re-uploaded; mipmaps are rebuilt right away
+// below 100% zoom, otherwise when the stroke ends; off-screen tiles are culled.
 //
-// Layer compositing is done straight onto the framebuffer (paper first, then
-// layers bottom to top). One shader handles opacity, the layer mask and clipping
-// (it samples the clipping base's colour and mask tiles at the same position);
-// blend modes use fixed-function blending, which is exact on premultiplied colour
-// over the opaque paper for Normal, Multiply, Screen and Add (Lighten uses GL_MAX,
-// exact for opaque pixels, approximate on soft edges).
+// Two compositing paths, chosen per frame:
+// - Direct: no groups and only Normal/Multiply/Screen/Add layers. Layers are drawn
+//   straight onto the screen over the opaque paper with fixed-function blending,
+//   which is exact for those modes there. Cheapest path.
+// - Buffered: anything else. Layers are composited in screen-sized framebuffers.
+//   Normal layers still use fixed-function blending; every other mode copies the
+//   current result to a second buffer and draws the layer with a shader that reads
+//   the backdrop and applies the W3C formula (same as engine/include/drouin/blend.h).
+//   Groups render their children into their own (isolated) buffer, which is then
+//   composited with the group's opacity and mode. The result is blitted to the screen.
 //
-// Extra passes: the prediction overlay above the layer being painted, the floating
-// (transformed) content above its layer with the transform matrix, and the
-// animated selection outline. On EGL context loss onContextCreated() runs again
-// and every tile is re-uploaded.
+// Extra passes: prediction overlay above the painted layer, floating (transformed,
+// possibly perspective) content above its layer, animated selection outline.
 #pragma once
 
 #include <GLES3/gl3.h>
@@ -34,10 +35,8 @@ class GlRenderer {
 public:
     void onContextCreated(Document& doc);  // (re)create GL objects
     void onResize(int w, int h);
-    // Returns the number of texture uploads done for this frame. `timeMs` animates
-    // the selection outline.
+    // Returns the number of texture uploads done for this frame.
     int draw(Document& doc, const ViewTransform& view, double timeMs);
-    void releaseTextures();
 
 private:
     struct TexKey {
@@ -49,21 +48,42 @@ private:
             return (size_t(k.layer) * 1000003u) ^ (size_t(uint32_t(k.tx)) * 7919u) ^ (size_t(uint32_t(k.ty)) * 104729u) ^ size_t(k.ch);
         }
     };
+    // A ping-pong pair of screen-sized colour buffers.
+    struct Target {
+        GLuint fbo[2] = {0, 0};
+        GLuint tex[2] = {0, 0};
+        int cur = 0;
+    };
+    struct Ctx {  // per-frame drawing context
+        const Document* doc;
+        float m[9];      // canvas -> NDC
+        float fm[9];     // floating content: canvas -> NDC including the transform
+        int tx0, ty0, tx1, ty1;
+        bool buffered;
+    };
+
     GLuint texture(uint32_t layer, Channel ch, int tx, int ty) const {
         auto it = textures_.find({layer, ch, tx, ty});
         return it == textures_.end() ? 0 : it->second;
     }
     int sync(Document& doc, bool mipsNow);
     void purge(const Document& doc);
-    void drawLayer(const Document& doc, int index, int tx0, int ty0, int tx1, int ty1);
-    void drawPlain(uint32_t layerId, float opacity, const Document& doc, int tx0, int ty0, int tx1, int ty1);
+    void ensureTargets(int depth);
+    void destroyTargets();
+    void bindTarget(Target& t);
+    void drawRange(const Ctx& c, int lo, int hi, uint32_t parent, int depth);
+    void drawItem(const Ctx& c, int idx, int depth);
+    void drawLayerTiles(const Ctx& c, int idx, int advancedMode, GLuint dstTex);
+    void drawPlain(const Ctx& c, uint32_t layerId, float opacity, const float* matrix, bool cull);
+    void compositeTexture(GLuint src, float opacity, BlendMode mode, Target& onto);
+    void beginAdvanced(Target& t);  // copies cur -> other and makes other current
     void setBlend(BlendMode mode);
     void rebuildOutline(const Document& doc);
     GLuint compile(GLenum type, const char* src);
     GLuint link(const char* vs, const char* fs);
 
     int width_ = 1, height_ = 1;
-    GLuint texProgram_ = 0, solidProgram_ = 0, lineProgram_ = 0;
+    GLuint texProgram_ = 0, solidProgram_ = 0, lineProgram_ = 0, screenProgram_ = 0;
     GLuint vao_ = 0, vbo_ = 0;
     GLuint lineVao_ = 0, lineVbo_ = 0;
     GLsizei lineVertexCount_ = 0;
@@ -72,11 +92,15 @@ private:
     GLuint whiteTex_ = 0;
     GLint uTexMatrix_ = -1, uTexOrigin_ = -1, uTexSize_ = -1, uTexUv_ = -1, uTexOpacity_ = -1;
     GLint uTexColor_ = -1, uTexMask_ = -1, uTexBase_ = -1, uTexBaseMask_ = -1, uTexUseBase_ = -1;
+    GLint uTexMode_ = -1, uTexDst_ = -1, uTexScreen_ = -1;
     GLint uSolidMatrix_ = -1, uSolidOrigin_ = -1, uSolidSize_ = -1, uSolidColor_ = -1;
     GLint uLineMatrix_ = -1, uLineZoom_ = -1, uLineTime_ = -1;
+    GLint uScrSrc_ = -1, uScrDst_ = -1, uScrOpacity_ = -1, uScrMode_ = -1, uScrScreen_ = -1;
     uint32_t structureVersion_ = 0;
     std::unordered_map<TexKey, GLuint, TexKeyHash> textures_;
     std::unordered_set<GLuint> needsMips_;
+    std::vector<Target> targets_;  // [0] = root, [d] = group nesting depth d
+    int targetW_ = 0, targetH_ = 0;
 };
 
 }  // namespace drouin

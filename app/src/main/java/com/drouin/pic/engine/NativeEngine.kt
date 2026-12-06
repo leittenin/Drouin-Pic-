@@ -51,6 +51,10 @@ internal object NativeEngine {
     external fun nativeTransformOp(handle: Long, op: Int)
     external fun nativeTransformBox(handle: Long): FloatArray
     external fun nativePickColor(handle: Long, x: Float, y: Float): Int
+    external fun nativeSetBrushWet(handle: Long, wetMix: Float, paintLoad: Float, smudge: Boolean, bristles: Float, followStroke: Boolean)
+    external fun nativeLiquify(handle: Long, op: Int): Int
+    external fun nativeLiquifyDab(handle: Long, mode: Int, x: Float, y: Float, dx: Float, dy: Float, radius: Float, strength: Float)
+    external fun nativeTransformCorner(handle: Long, corner: Int, x: Float, y: Float, mode: Int)
 }
 
 data class EngineState(
@@ -68,6 +72,8 @@ data class EngineState(
     val activeHasMask: Boolean = false,
     val layerCount: Int = 1,
     val activeLayerId: Int = 0,
+    val liquifying: Boolean = false,
+    val activeIsGroup: Boolean = false,
 )
 
 data class EngineStats(
@@ -80,8 +86,26 @@ data class EngineStats(
 
 enum class ViewAction(val code: Int) { Fit(0), Zoom100(1), ResetRotation(2), MirrorOn(3), MirrorOff(4) }
 
-/** Layer blend modes; order matches the engine's BlendMode enum. */
-enum class BlendMode(val label: String) { Normal("Normal"), Multiply("Multiplicar"), Screen("Tela"), Add("Adição"), Lighten("Clarear") }
+/** Layer blend modes; order matches the engine's BlendMode enum (stored in files). */
+enum class BlendMode(val label: String) {
+    Normal("Normal"), Multiply("Multiplicar"), Screen("Tela"), Add("Adição"), Lighten("Clarear"),
+    Darken("Escurecer"), Overlay("Sobrepor"), SoftLight("Luz suave"), HardLight("Luz forte"),
+    ColorDodge("Subexposição de cor"), ColorBurn("Superexposição de cor"), LinearBurn("Superexposição linear"),
+    Difference("Diferença"), Exclusion("Exclusão"), Subtract("Subtrair"), Divide("Dividir"),
+    Hue("Matiz"), Saturation("Saturação"), Color("Cor"), Luminosity("Luminosidade"),
+}
+
+/** Order the modes are offered in the UI (grouped like painters expect). */
+val BLEND_MENU = listOf(
+    BlendMode.Normal,
+    BlendMode.Multiply, BlendMode.Darken, BlendMode.ColorBurn, BlendMode.LinearBurn,
+    BlendMode.Screen, BlendMode.Lighten, BlendMode.ColorDodge, BlendMode.Add,
+    BlendMode.Overlay, BlendMode.SoftLight, BlendMode.HardLight,
+    BlendMode.Difference, BlendMode.Exclusion, BlendMode.Subtract, BlendMode.Divide,
+    BlendMode.Hue, BlendMode.Saturation, BlendMode.Color, BlendMode.Luminosity,
+)
+
+enum class LiquifyMode(val label: String) { Push("Empurrar"), TwirlCW("Girar ↻"), TwirlCCW("Girar ↺"), Pinch("Contrair"), Expand("Expandir"), Restore("Restaurar") }
 
 data class LayerInfo(
     val id: Int,
@@ -93,6 +117,10 @@ data class LayerInfo(
     val clipped: Boolean,
     val hasMask: Boolean,
     val active: Boolean,
+    val isGroup: Boolean = false,
+    val collapsed: Boolean = false,
+    val parent: Int = 0,
+    val depth: Int = 0,
 )
 
 enum class SelectMode(val code: Int, val label: String) { Replace(0, "Substituir"), Add(1, "Somar"), Subtract(2, "Subtrair") }
@@ -127,6 +155,7 @@ class Engine private constructor(private val handle: Long) {
         NativeEngine.nativeSetBrushTexture(
             handle, b.grain, b.grainScale, b.scatter, b.sizeJitter, b.opacityJitter, b.angleJitter, b.dabsPerStep,
         )
+        NativeEngine.nativeSetBrushWet(handle, if (eraser) 0f else b.wetMix, b.paintLoad, b.smudge && !eraser, b.bristles, b.angleFollowsStroke)
     }
 
     fun strokeBegin(startUptimeMs: Long) = NativeEngine.nativeStrokeBegin(handle, startUptimeMs)
@@ -157,6 +186,10 @@ class Engine private constructor(private val handle: Long) {
                 clipped = o.getBoolean("clipped"),
                 hasMask = o.getBoolean("mask"),
                 active = o.getBoolean("active"),
+                isGroup = o.optBoolean("group"),
+                collapsed = o.optBoolean("collapsed"),
+                parent = o.optInt("parent"),
+                depth = o.optInt("depth"),
             )
         }
     }
@@ -175,6 +208,12 @@ class Engine private constructor(private val handle: Long) {
     fun addMask(id: Int) = NativeEngine.nativeLayerAction(handle, 12, id, 0, 0f) != 0
     fun deleteMask(id: Int) = NativeEngine.nativeLayerAction(handle, 13, id, 0, 0f) != 0
     fun applyMask(id: Int) = NativeEngine.nativeLayerAction(handle, 14, id, 0, 0f) != 0
+    fun moveLayerUp(id: Int) = NativeEngine.nativeLayerAction(handle, 15, id, 0, 0f) != 0
+    fun moveLayerDown(id: Int) = NativeEngine.nativeLayerAction(handle, 16, id, 0, 0f) != 0
+    fun newGroup(aroundId: Int) = NativeEngine.nativeLayerAction(handle, 17, aroundId, 0, 0f)
+    fun ungroup(id: Int) = NativeEngine.nativeLayerAction(handle, 18, id, 0, 0f) != 0
+    fun flattenGroup(id: Int) = NativeEngine.nativeLayerAction(handle, 19, id, 0, 0f) != 0
+    fun setGroupCollapsed(id: Int, v: Boolean) { NativeEngine.nativeLayerAction(handle, 20, id, if (v) 1 else 0, 0f) }
     fun renameLayer(id: Int, name: String) = NativeEngine.nativeRenameLayer(handle, id, name.take(64).toByteArray(Charsets.UTF_8))
     fun setPaintMask(mask: Boolean) = NativeEngine.nativeSetPaintMask(handle, mask)
     /** Returns width, height and straight ARGB pixels. */
@@ -208,11 +247,21 @@ class Engine private constructor(private val handle: Long) {
 
     fun pickColor(x: Float, y: Float): Int = NativeEngine.nativePickColor(handle, x, y)
 
+    /** mode 0 = free (stretch), 1 = distort (perspective). */
+    fun transformCorner(corner: Int, x: Float, y: Float, mode: Int) = NativeEngine.nativeTransformCorner(handle, corner, x, y, mode)
+
+    fun liquifyBegin() = NativeEngine.nativeLiquify(handle, 0) != 0
+    fun liquifyCommit() { NativeEngine.nativeLiquify(handle, 1) }
+    fun liquifyCancel() { NativeEngine.nativeLiquify(handle, 2) }
+    fun liquifyDab(mode: LiquifyMode, x: Float, y: Float, dx: Float, dy: Float, radius: Float, strength: Float) =
+        NativeEngine.nativeLiquifyDab(handle, mode.ordinal, x, y, dx, dy, radius, strength)
+
     fun state(): EngineState {
         val v = NativeEngine.nativeState(handle)
         return EngineState(
             v[0] > 0.5f, v[1] > 0.5f, v[2], v[3], v[4].toInt(), v[5].toInt(), v[6] > 0.5f, v[7] > 0.5f,
             v[8] > 0.5f, v[9] > 0.5f, v[10] > 0.5f, v[11] > 0.5f, v[12].toInt(), v[13].toInt(),
+            v[14] > 0.5f, v[15] > 0.5f,
         )
     }
 

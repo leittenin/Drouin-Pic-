@@ -145,6 +145,7 @@ void swapEntryTiles(Document& doc, HistoryEntry& e, Layer* layer) {
 bool Document::undo() {
     if (stroke_) endStroke();
     if (xform_) { cancelTransform(); return true; }
+    if (liquify_) { cancelLiquify(); return true; }
     if (!history_.canUndo()) return false;
     HistoryEntry e = history_.popUndo();
     if (e.kind == HistoryEntry::Kind::State) restoreState(*e.state);
@@ -155,7 +156,7 @@ bool Document::undo() {
 
 bool Document::redo() {
     if (stroke_) endStroke();
-    if (xform_) return false;
+    if (xform_ || liquify_) return false;
     if (!history_.canRedo()) return false;
     HistoryEntry e = history_.popRedo();
     if (e.kind == HistoryEntry::Kind::State) restoreState(*e.state);
@@ -176,6 +177,7 @@ uint32_t Document::newLayer() {
     auto before = captureState();
     const uint32_t newId = nextLayerId_++;
     auto layer = std::make_unique<Layer>(newId, "Camada " + std::to_string(newId));
+    layer->setParent(layers_[activeIndex_]->parent());
     const uint32_t id = layer->id();
     layers_.insert(layers_.begin() + long(activeIndex_) + 1, std::move(layer));
     ++activeIndex_;
@@ -186,11 +188,18 @@ uint32_t Document::newLayer() {
 
 bool Document::deleteLayer(uint32_t id) {
     const int i = layerIndex(id);
-    if (i < 0 || layers_.size() <= 1 || stroke_ || xform_) return false;
+    if (i < 0 || stroke_ || xform_ || liquify_) return false;
+    const int s = subtreeStart(i);  // a group goes with everything inside it
+    int plainLeft = 0;
+    for (int j = 0; j < int(layers_.size()); ++j)
+        if ((j < s || j > i) && !layers_[j]->isGroup()) ++plainLeft;
+    if (plainLeft == 0) return false;  // always keep at least one paintable layer
     auto before = captureState();
-    layers_.erase(layers_.begin() + i);
-    // Deleting the active layer selects the one below it (or the new bottom).
-    if (int(activeIndex_) > i || (int(activeIndex_) == i && i > 0)) --activeIndex_;
+    const uint32_t activeId = activeLayerId();
+    layers_.erase(layers_.begin() + s, layers_.begin() + i + 1);
+    const int a = layerIndex(activeId);
+    if (a >= 0) activeIndex_ = size_t(a);
+    else activeIndex_ = size_t(std::max(0, std::min(s, int(layers_.size())) - 1));  // the item below
     activeIndex_ = std::min(activeIndex_, layers_.size() - 1);
     // A layer that now sits at the bottom can't be clipped.
     if (layers_[0]->clipped()) layers_[0]->setClipped(false);
@@ -201,25 +210,158 @@ bool Document::deleteLayer(uint32_t id) {
 
 uint32_t Document::duplicateLayer(uint32_t id) {
     const int i = layerIndex(id);
-    if (i < 0 || layers_.size() >= kMaxLayers || stroke_ || xform_) return 0;
+    if (i < 0 || stroke_ || xform_ || liquify_) return 0;
+    const int s = subtreeStart(i);
+    if (layers_.size() + size_t(i - s + 1) > kMaxLayers) return 0;
     auto before = captureState();
-    Layer copy = *layers_[i];  // shares tiles: no pixels are copied
-    Layer dup(nextLayerId_++, layers_[i]->name() + " cópia");
-    dup.setOpacity(copy.opacity());
-    dup.setVisible(copy.visible());
-    dup.setBlend(copy.blend());
-    dup.setAlphaLocked(copy.alphaLocked());
-    dup.setClipped(copy.clipped());
-    dup.setHasMask(copy.hasMask());
-    for (auto& kv : copy.tiles(Channel::Color)) dup.exchange(kv.first, kv.second, Channel::Color);
-    for (auto& kv : copy.tiles(Channel::Mask)) dup.exchange(kv.first, kv.second, Channel::Mask);
-    const uint32_t newId = dup.id();
-    layers_.insert(layers_.begin() + i + 1, std::make_unique<Layer>(std::move(dup)));
-    activeIndex_ = size_t(i + 1);
-    markLayerDirty(*layers_[i + 1]);
+    // Copy the whole block with fresh ids; tiles are shared, no pixels are copied.
+    std::unordered_map<uint32_t, uint32_t> remap;
+    std::vector<std::unique_ptr<Layer>> block;
+    for (int j = s; j <= i; ++j) {
+        const Layer& src = *layers_[j];
+        auto dup = std::make_unique<Layer>(nextLayerId_++, j == i ? src.name() + " cópia" : src.name());
+        remap[src.id()] = dup->id();
+        dup->setOpacity(src.opacity());
+        dup->setVisible(src.visible());
+        dup->setBlend(src.blend());
+        dup->setAlphaLocked(src.alphaLocked());
+        dup->setClipped(src.clipped());
+        dup->setHasMask(src.hasMask());
+        dup->setGroup(src.isGroup());
+        dup->setCollapsed(src.collapsed());
+        dup->setParent(src.parent());
+        for (auto& kv : src.tiles(Channel::Color)) dup->exchange(kv.first, kv.second, Channel::Color);
+        for (auto& kv : src.tiles(Channel::Mask)) dup->exchange(kv.first, kv.second, Channel::Mask);
+        block.push_back(std::move(dup));
+    }
+    for (auto& l : block) {
+        auto it = remap.find(l->parent());
+        if (it != remap.end()) l->setParent(it->second);
+        markLayerDirty(*l);
+    }
+    const uint32_t newId = block.back()->id();
+    layers_.insert(layers_.begin() + i + 1, std::make_move_iterator(block.begin()), std::make_move_iterator(block.end()));
+    activeIndex_ = size_t(layerIndex(newId));
     ++structureVersion_;
-    pushState(before, "Duplicar camada");
+    pushState(before, "Duplicar");
     return newId;
+}
+
+bool Document::moveBlock(int s, int e, int insertAt) {
+    std::vector<std::unique_ptr<Layer>> block;
+    for (int j = s; j <= e; ++j) block.push_back(std::move(layers_[j]));
+    layers_.erase(layers_.begin() + s, layers_.begin() + e + 1);
+    if (insertAt > s) insertAt -= (e - s + 1);
+    insertAt = std::clamp(insertAt, 0, int(layers_.size()));
+    layers_.insert(layers_.begin() + insertAt, std::make_move_iterator(block.begin()), std::make_move_iterator(block.end()));
+    return true;
+}
+
+bool Document::moveLayerUp(uint32_t id) {
+    const int e = layerIndex(id);
+    if (e < 0 || stroke_ || xform_ || liquify_) return false;
+    const int s = subtreeStart(e);
+    Layer& item = *layers_[e];
+    const uint32_t activeId = activeLayerId();
+    auto before = captureState();
+    const int n = e + 1;
+    if (n >= int(layers_.size())) return false;
+    Layer& above = *layers_[n];
+    if (above.id() == item.parent()) {
+        // Top child of its group: step out, above the group entry.
+        item.setParent(above.parent());
+        moveBlock(s, e, n + 1);
+    } else if (above.parent() != item.parent()) {
+        // Bottom of a sibling group's block: enter that group as its lowest child.
+        uint32_t p = above.parent();
+        while (p != 0) {
+            const Layer* g = layerById(p);
+            if (!g || g->parent() == item.parent()) break;
+            p = g->parent();
+        }
+        item.setParent(p);
+    } else if (above.isGroup()) {
+        item.setParent(above.id());  // empty sibling group right above: enter it
+    } else {
+        moveBlock(s, e, n + 1);  // plain sibling: swap
+    }
+    if (item.clipped() && clipBaseIndex(layerIndex(id)) < 0) item.setClipped(false);
+    activeIndex_ = size_t(layerIndex(activeId));
+    ++structureVersion_;
+    pushState(before, "Mover camada");
+    return true;
+}
+
+bool Document::moveLayerDown(uint32_t id) {
+    const int e = layerIndex(id);
+    if (e < 0 || stroke_ || xform_ || liquify_) return false;
+    const int s = subtreeStart(e);
+    Layer& item = *layers_[e];
+    const uint32_t activeId = activeLayerId();
+    const int b = s - 1;
+    const bool lowestInGroup = item.parent() != 0 && (b < 0 || !isDescendantOf(*layers_[b], item.parent()));
+    if (b < 0 && !lowestInGroup) return false;
+    auto before = captureState();
+    if (lowestInGroup) {
+        // Lowest child: step out below the group (no index change needed).
+        const Layer* g = layerById(item.parent());
+        item.setParent(g ? g->parent() : 0);
+    } else {
+        Layer& below = *layers_[b];
+        if (below.parent() == item.parent() && below.isGroup()) {
+            // Sibling group below: enter it as its top child.
+            item.setParent(below.id());
+            moveBlock(s, e, b);
+        } else {
+            const int bs = subtreeStart(b);
+            moveBlock(s, e, bs);  // swap with the sibling block below
+        }
+    }
+    if (item.clipped() && clipBaseIndex(layerIndex(id)) < 0) item.setClipped(false);
+    activeIndex_ = size_t(layerIndex(activeId));
+    ++structureVersion_;
+    pushState(before, "Mover camada");
+    return true;
+}
+
+uint32_t Document::newGroup(uint32_t aroundId) {
+    const int i = layerIndex(aroundId);
+    if (i < 0 || layers_.size() >= kMaxLayers || stroke_ || xform_ || liquify_) return 0;
+    auto before = captureState();
+    auto g = std::make_unique<Layer>(nextLayerId_++, "Grupo " + std::to_string(nextLayerId_ - 1));
+    g->setGroup(true);
+    g->setParent(layers_[i]->parent());
+    const uint32_t gid = g->id();
+    layers_[i]->setParent(gid);
+    layers_[i]->setClipped(false);
+    const uint32_t activeId = activeLayerId();
+    layers_.insert(layers_.begin() + i + 1, std::move(g));
+    activeIndex_ = size_t(layerIndex(activeId));
+    ++structureVersion_;
+    pushState(before, "Agrupar");
+    return gid;
+}
+
+bool Document::ungroup(uint32_t groupId) {
+    const int g = layerIndex(groupId);
+    if (g < 0 || !layers_[g]->isGroup() || stroke_ || xform_ || liquify_) return false;
+    auto before = captureState();
+    const uint32_t parent = layers_[g]->parent();
+    for (auto& l : layers_)
+        if (l->parent() == groupId) l->setParent(parent);
+    const uint32_t activeId = activeLayerId();
+    layers_.erase(layers_.begin() + g);
+    const int a = layerIndex(activeId);
+    activeIndex_ = size_t(a >= 0 ? a : std::max(0, g - 1));
+    activeIndex_ = std::min(activeIndex_, layers_.size() - 1);
+    ++structureVersion_;
+    pushState(before, "Desagrupar");
+    return true;
+}
+
+void Document::setGroupCollapsed(uint32_t groupId, bool v) {
+    Layer* l = layerById(groupId);
+    if (l && l->isGroup()) l->setCollapsed(v);  // UI state only: not an undo step
 }
 
 bool Document::moveLayer(uint32_t id, int toIndex) {
@@ -240,7 +382,7 @@ bool Document::moveLayer(uint32_t id, int toIndex) {
 
 bool Document::clearLayer(uint32_t id) {
     Layer* l = layerById(id);
-    if (!l || layerIndex(id) < 0 || stroke_ || xform_ || l->tileCount() == 0) return false;
+    if (!l || layerIndex(id) < 0 || stroke_ || xform_ || liquify_ || l->isGroup() || l->tileCount() == 0) return false;
     auto before = captureState();
     markLayerDirty(*l);
     l->clearPixels();
@@ -291,8 +433,19 @@ void Document::setLayerAlphaLock(uint32_t id, bool v) {
 void Document::setLayerClipped(uint32_t id, bool v) {
     Layer* l = layerById(id);
     const int i = layerIndex(id);
-    if (!l || i < 0 || l->clipped() == v) return;
-    if (v && i == 0) return;  // the bottom layer has nothing to clip to
+    if (!l || i < 0 || l->clipped() == v || l->isGroup()) return;
+    if (v) {  // needs a plain sibling layer below to clip to
+        bool found = false;
+        for (int j = i - 1; j >= 0; --j) {
+            if (layers_[j]->parent() == l->parent()) {
+                if (layers_[j]->clipped()) continue;
+                found = !layers_[j]->isGroup();
+                break;
+            }
+            if (l->parent() != 0 && !isDescendantOf(*layers_[j], l->parent())) break;
+        }
+        if (!found) return;
+    }
     auto before = captureState();
     l->setClipped(v);
     pushState(before, "Máscara de recorte");
@@ -300,7 +453,7 @@ void Document::setLayerClipped(uint32_t id, bool v) {
 
 bool Document::addMask(uint32_t id) {
     Layer* l = layerById(id);
-    if (!l || layerIndex(id) < 0 || l->hasMask() || stroke_ || xform_) return false;
+    if (!l || layerIndex(id) < 0 || l->hasMask() || l->isGroup() || stroke_ || xform_ || liquify_) return false;
     auto before = captureState();
     l->setHasMask(true);  // empty mask = fully visible
     ++structureVersion_;
@@ -347,6 +500,7 @@ uint32_t Document::importImage(const uint8_t* rgba, int w, int h, int x0, int y0
     if (layers_.size() >= kMaxLayers || stroke_ || xform_ || w <= 0 || h <= 0) return 0;
     auto before = captureState();
     auto layer = std::make_unique<Layer>(nextLayerId_++, name);
+    layer->setParent(layers_[activeIndex_]->parent());
     const int cx0 = std::max(0, x0), cy0 = std::max(0, y0);
     const int cx1 = std::min(width_, x0 + w), cy1 = std::min(height_, y0 + h);
     for (int ty = cy0 / kTileSize; cy1 > cy0 && ty <= (cy1 - 1) / kTileSize; ++ty) {
@@ -384,10 +538,21 @@ std::vector<uint32_t> Document::thumbnail(uint32_t layerId, int maxSize, int* ou
     *outH = h;
     std::vector<uint32_t> out(size_t(w) * h, 0);
     if (!l) return out;
+    const int gi = l->isGroup() ? layerIndex(layerId) : -1;
+    const int gs = gi >= 0 ? subtreeStart(gi) : -1;
     for (int y = 0; y < h; ++y) {
         const int sy = std::min(height_ - 1, int((y + 0.5f) / scale));
         for (int x = 0; x < w; ++x) {
             const int sx = std::min(width_ - 1, int((x + 0.5f) / scale));
+            if (gi >= 0) {
+                float g[4] = {0, 0, 0, 0};
+                compositeRange(gs, gi - 1, layerId, {sx / kTileSize, sy / kTileSize},
+                               (sy % kTileSize) * kTileSize + (sx % kTileSize), g);
+                if (g[3] <= 0) continue;
+                auto c8 = [&](float v) { return uint32_t(std::clamp(v / g[3], 0.0f, 1.0f) * 255.0f + 0.5f); };
+                out[size_t(y) * w + x] = (uint32_t(std::min(1.0f, g[3]) * 255.0f + 0.5f) << 24) | (c8(g[0]) << 16) | (c8(g[1]) << 8) | c8(g[2]);
+                continue;
+            }
             TilePtr t = l->tile({sx / kTileSize, sy / kTileSize});
             if (!t) continue;
             const uint8_t* p = &t->px[((sy % kTileSize) * kTileSize + (sx % kTileSize)) * 4];
@@ -426,7 +591,8 @@ DocumentSnapshot Document::snapshot() const {
     s.activeLayerId = activeLayerId();
     // While transforming, save the state from before the transform began.
     std::vector<const Layer*> src;
-    if (xform_) for (auto& l : xform_->before->layers) src.push_back(&l);
+    const DocState* frozen = xform_ ? xform_->before.get() : liquifyBefore();
+    if (frozen) for (auto& l : frozen->layers) src.push_back(&l);
     else for (auto& l : layers_) src.push_back(l.get());
     for (const Layer* l : src) {
         DocumentSnapshot::LayerData ld;
@@ -438,6 +604,9 @@ DocumentSnapshot Document::snapshot() const {
         ld.alphaLock = l->alphaLocked();
         ld.clipped = l->clipped();
         ld.hasMask = l->hasMask();
+        ld.isGroup = l->isGroup();
+        ld.collapsed = l->collapsed();
+        ld.parent = l->parent();
         // During a stroke, tiles being painted are still changing: save their
         // pre-stroke version instead, so a save never interrupts or tears a stroke.
         for (Channel ch : {Channel::Color, Channel::Mask}) {
@@ -471,7 +640,10 @@ std::unique_ptr<Document> Document::fromSnapshot(const DocumentSnapshot& s) {
         layer->setBlend(ld.blend);
         layer->setAlphaLocked(ld.alphaLock);
         layer->setClipped(ld.clipped && !doc->layers_.empty());
-        layer->setHasMask(ld.hasMask);
+        layer->setHasMask(ld.hasMask && !ld.isGroup);
+        layer->setGroup(ld.isGroup);
+        layer->setCollapsed(ld.collapsed);
+        layer->setParent(ld.parent);
         for (auto& kv : ld.tiles)
             if (kv.second) layer->exchange(kv.first, kv.second, Channel::Color);
         if (ld.hasMask)

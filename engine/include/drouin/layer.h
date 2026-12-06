@@ -29,10 +29,17 @@ struct Tile {
 using TilePtr = std::shared_ptr<Tile>;
 using TileMap = std::unordered_map<TileKey, TilePtr, TileKeyHash>;
 
-// Blend modes that the GPU can composite exactly with fixed-function blending
-// on premultiplied colour (see GlRenderer and composite.cpp for the formulas).
-enum class BlendMode : uint8_t { Normal = 0, Multiply = 1, Screen = 2, Add = 3, Lighten = 4 };
-constexpr int kBlendModeCount = 5;
+// Layer blend modes. Values are stored in files: only append, never reorder.
+// Formulas follow the W3C Compositing spec (separable modes B(Cs, Cd) and the
+// non-separable Hue/Saturation/Color/Luminosity), on premultiplied colour —
+// see blend.h; the GPU shader implements the very same functions.
+enum class BlendMode : uint8_t {
+    Normal = 0, Multiply = 1, Screen = 2, Add = 3, Lighten = 4,
+    Darken = 5, Overlay = 6, SoftLight = 7, HardLight = 8, ColorDodge = 9, ColorBurn = 10,
+    LinearBurn = 11, Difference = 12, Exclusion = 13, Subtract = 14, Divide = 15,
+    Hue = 16, Saturation = 17, Color = 18, Luminosity = 19,
+};
+constexpr int kBlendModeCount = 20;
 
 enum class Channel : uint8_t { Color = 0, Mask = 1 };
 
@@ -57,6 +64,14 @@ public:
     void setClipped(bool v) { clip_ = v; }
     bool hasMask() const { return hasMask_; }
     void setHasMask(bool v) { hasMask_ = v; if (!v) mask_.clear(); }
+    // Groups: a group is an entry with no pixels; its children sit directly below
+    // it in the document's flat list and point to it through parent().
+    bool isGroup() const { return group_; }
+    void setGroup(bool v) { group_ = v; }
+    uint32_t parent() const { return parent_; }  // 0 = top level
+    void setParent(uint32_t p) { parent_ = p; }
+    bool collapsed() const { return collapsed_; }  // UI state, saved with the file
+    void setCollapsed(bool v) { collapsed_ = v; }
 
     // Returns nullptr when the tile does not exist (transparent / mask fully visible).
     TilePtr tile(TileKey k, Channel ch = Channel::Color) const;
@@ -77,6 +92,9 @@ private:
     bool alphaLock_ = false;
     bool clip_ = false;
     bool hasMask_ = false;
+    bool group_ = false;
+    bool collapsed_ = false;
+    uint32_t parent_ = 0;
     TileMap tiles_;
     TileMap mask_;
 };

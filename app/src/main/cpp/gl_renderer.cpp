@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 #include <vector>
 
 #define LOG_TAG "DrouinRenderer"
@@ -11,6 +12,8 @@
 
 namespace drouin {
 namespace {
+
+// ---------------------------------------------------------------- shaders
 
 const char* kQuadVs = R"(#version 300 es
 layout(location = 0) in vec2 aPos;
@@ -21,26 +24,115 @@ uniform vec2 uUv;
 out vec2 vUv;
 void main() {
     vec2 canvasPos = uOrigin + aPos * uSize;
-    vec3 ndc = uMatrix * vec3(canvasPos, 1.0);
-    gl_Position = vec4(ndc.xy, 0.0, 1.0);
+    vec3 p = uMatrix * vec3(canvasPos, 1.0);
+    gl_Position = vec4(p.xy, 0.0, p.z);  // z = w: perspective-correct for distortion
     vUv = aPos * uUv;
 })";
 
-// colour * opacity * mask * (clip base alpha * base mask), all premultiplied
-const char* kTexFs = R"(#version 300 es
-precision mediump float;
+// W3C blend functions — must match engine/include/drouin/blend.h.
+const char* kBlendGlsl = R"(
+float hardLight(float s, float b) { return s <= 0.5 ? b * 2.0 * s : b + (2.0 * s - 1.0) - b * (2.0 * s - 1.0); }
+float softLight(float s, float b) {
+    if (s <= 0.5) return b - (1.0 - 2.0 * s) * b * (1.0 - b);
+    float d = b <= 0.25 ? ((16.0 * b - 12.0) * b + 4.0) * b : sqrt(b);
+    return b + (2.0 * s - 1.0) * (d - b);
+}
+float dodge(float s, float b) { if (b <= 0.0) return 0.0; if (s >= 1.0) return 1.0; return min(1.0, b / (1.0 - s)); }
+float burn(float s, float b) { if (b >= 1.0) return 1.0; if (s <= 0.0) return 0.0; return 1.0 - min(1.0, (1.0 - b) / s); }
+float sepB(int m, float s, float b) {
+    if (m == 1) return s * b;
+    if (m == 2) return s + b - s * b;
+    if (m == 3) return min(1.0, s + b);
+    if (m == 4) return max(s, b);
+    if (m == 5) return min(s, b);
+    if (m == 6) return hardLight(b, s);
+    if (m == 7) return softLight(s, b);
+    if (m == 8) return hardLight(s, b);
+    if (m == 9) return dodge(s, b);
+    if (m == 10) return burn(s, b);
+    if (m == 11) return max(0.0, s + b - 1.0);
+    if (m == 12) return abs(b - s);
+    if (m == 13) return s + b - 2.0 * s * b;
+    if (m == 14) return max(0.0, b - s);
+    if (m == 15) return s <= 0.0 ? 1.0 : min(1.0, b / s);
+    return s;
+}
+float lum(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+vec3 clipColor(vec3 c) {
+    float l = lum(c);
+    float n = min(c.r, min(c.g, c.b));
+    float x = max(c.r, max(c.g, c.b));
+    if (n < 0.0) c = l + (c - l) * l / max(1e-6, l - n);
+    if (x > 1.0) c = l + (c - l) * (1.0 - l) / max(1e-6, x - l);
+    return c;
+}
+vec3 setLum(vec3 c, float l) { return clipColor(c + (l - lum(c))); }
+float sat(vec3 c) { return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)); }
+vec3 setSat(vec3 c, float s) {
+    float mx = max(c.r, max(c.g, c.b));
+    float mn = min(c.r, min(c.g, c.b));
+    return mx > mn ? (c - mn) * s / (mx - mn) : vec3(0.0);
+}
+vec3 blendStraight(int m, vec3 s, vec3 b) {
+    if (m == 16) return clamp(setLum(setSat(s, sat(b)), lum(b)), 0.0, 1.0);
+    if (m == 17) return clamp(setLum(setSat(b, sat(s)), lum(b)), 0.0, 1.0);
+    if (m == 18) return clamp(setLum(s, lum(b)), 0.0, 1.0);
+    if (m == 19) return clamp(setLum(b, lum(s)), 0.0, 1.0);
+    return vec3(sepB(m, s.r, b.r), sepB(m, s.g, b.g), sepB(m, s.b, b.b));
+}
+vec4 blendPremul(int m, vec4 s, vec4 d) {
+    if (s.a <= 0.0) return d;
+    if (m == 0 || d.a <= 0.0) return vec4(s.rgb + d.rgb * (1.0 - s.a), s.a + d.a * (1.0 - s.a));
+    vec3 B = blendStraight(m, s.rgb / s.a, d.rgb / d.a);
+    vec3 c = s.rgb * (1.0 - d.a) + d.rgb * (1.0 - s.a) + s.a * d.a * B;
+    return vec4(c, s.a + d.a * (1.0 - s.a));
+}
+)";
+
+// colour * opacity * mask * (clip base alpha * base mask), premultiplied; then
+// either output for fixed-function blending (uMode 0) or blend with the backdrop.
+const std::string kTexFs = std::string(R"(#version 300 es
+precision highp float;
 in vec2 vUv;
 uniform sampler2D uColor;
 uniform sampler2D uMask;
 uniform sampler2D uBase;
 uniform sampler2D uBaseMask;
+uniform sampler2D uDst;
 uniform float uOpacity;
 uniform float uUseBase;
+uniform int uMode;
+uniform vec2 uScreen;
 out vec4 fragColor;
+)") + kBlendGlsl + R"(
 void main() {
     float k = uOpacity * texture(uMask, vUv).a;
     if (uUseBase > 0.5) k *= texture(uBase, vUv).a * texture(uBaseMask, vUv).a;
-    fragColor = texture(uColor, vUv) * k;
+    vec4 src = texture(uColor, vUv) * k;
+    if (uMode == 0) { fragColor = src; return; }
+    vec4 dst = texture(uDst, gl_FragCoord.xy / uScreen);
+    fragColor = blendPremul(uMode, src, dst);
+})";
+
+// Full-screen composite of a group buffer onto its parent.
+const char* kScreenVs = R"(#version 300 es
+layout(location = 0) in vec2 aPos;
+void main() { gl_Position = vec4(aPos * 2.0 - 1.0, 0.0, 1.0); })";
+
+const std::string kScreenFs = std::string(R"(#version 300 es
+precision highp float;
+uniform sampler2D uSrc;
+uniform sampler2D uDst;
+uniform float uOpacity;
+uniform int uMode;
+uniform vec2 uScreen;
+out vec4 fragColor;
+)") + kBlendGlsl + R"(
+void main() {
+    vec2 uv = gl_FragCoord.xy / uScreen;
+    vec4 src = texture(uSrc, uv) * uOpacity;
+    if (uMode == 0) { fragColor = src; return; }
+    fragColor = blendPremul(uMode, src, texture(uDst, uv));
 })";
 
 const char* kSolidFs = R"(#version 300 es
@@ -58,8 +150,8 @@ uniform mat3 uMatrix;
 uniform float uZoom;
 out float vLen;
 void main() {
-    vec3 ndc = uMatrix * vec3(aPos, 1.0);
-    gl_Position = vec4(ndc.xy, 0.0, 1.0);
+    vec3 p = uMatrix * vec3(aPos, 1.0);
+    gl_Position = vec4(p.xy, 0.0, p.z);
     vLen = aLen * uZoom;
 })";
 
@@ -79,13 +171,24 @@ void mul3(const float a[9], const float b[9], float out[9]) {  // column-major a
             out[c * 3 + r] = a[0 * 3 + r] * b[c * 3 + 0] + a[1 * 3 + r] * b[c * 3 + 1] + a[2 * 3 + r] * b[c * 3 + 2];
 }
 
-void affineToMat3(const Affine& t, float m[9]) {
-    m[0] = t.a; m[1] = t.b; m[2] = 0;
-    m[3] = t.c; m[4] = t.d; m[5] = 0;
-    m[6] = t.tx; m[7] = t.ty; m[8] = 1;
+void homographyToMat3(const Homography& h, float m[9]) {  // row-major -> column-major
+    m[0] = h.m[0]; m[1] = h.m[3]; m[2] = h.m[6];
+    m[3] = h.m[1]; m[4] = h.m[4]; m[5] = h.m[7];
+    m[6] = h.m[2]; m[7] = h.m[5]; m[8] = h.m[8];
+}
+
+void bindUnit(int unit, GLuint tex) {
+    glActiveTexture(GL_TEXTURE0 + unit);
+    glBindTexture(GL_TEXTURE_2D, tex);
+}
+
+bool fixedFunctionExact(BlendMode m) {
+    return m == BlendMode::Normal || m == BlendMode::Multiply || m == BlendMode::Screen || m == BlendMode::Add;
 }
 
 }  // namespace
+
+// ---------------------------------------------------------------- setup
 
 GLuint GlRenderer::compile(GLenum type, const char* src) {
     GLuint s = glCreateShader(type);
@@ -94,7 +197,7 @@ GLuint GlRenderer::compile(GLenum type, const char* src) {
     GLint ok = 0;
     glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
     if (!ok) {
-        char log[1024];
+        char log[2048];
         glGetShaderInfoLog(s, sizeof log, nullptr, log);
         LOGE("shader: %s", log);
     }
@@ -110,7 +213,7 @@ GLuint GlRenderer::link(const char* vs, const char* fs) {
     GLint ok = 0;
     glGetProgramiv(p, GL_LINK_STATUS, &ok);
     if (!ok) {
-        char log[1024];
+        char log[2048];
         glGetProgramInfoLog(p, sizeof log, nullptr, log);
         LOGE("program: %s", log);
     }
@@ -123,10 +226,12 @@ void GlRenderer::onContextCreated(Document& doc) {
     // Old GL names died with the previous context; just forget them.
     textures_.clear();
     needsMips_.clear();
+    targets_.clear();
+    targetW_ = targetH_ = 0;
     outlineVersion_ = 0;
     structureVersion_ = 0;
 
-    texProgram_ = link(kQuadVs, kTexFs);
+    texProgram_ = link(kQuadVs, kTexFs.c_str());
     uTexMatrix_ = glGetUniformLocation(texProgram_, "uMatrix");
     uTexOrigin_ = glGetUniformLocation(texProgram_, "uOrigin");
     uTexSize_ = glGetUniformLocation(texProgram_, "uSize");
@@ -137,6 +242,16 @@ void GlRenderer::onContextCreated(Document& doc) {
     uTexBase_ = glGetUniformLocation(texProgram_, "uBase");
     uTexBaseMask_ = glGetUniformLocation(texProgram_, "uBaseMask");
     uTexUseBase_ = glGetUniformLocation(texProgram_, "uUseBase");
+    uTexMode_ = glGetUniformLocation(texProgram_, "uMode");
+    uTexDst_ = glGetUniformLocation(texProgram_, "uDst");
+    uTexScreen_ = glGetUniformLocation(texProgram_, "uScreen");
+
+    screenProgram_ = link(kScreenVs, kScreenFs.c_str());
+    uScrSrc_ = glGetUniformLocation(screenProgram_, "uSrc");
+    uScrDst_ = glGetUniformLocation(screenProgram_, "uDst");
+    uScrOpacity_ = glGetUniformLocation(screenProgram_, "uOpacity");
+    uScrMode_ = glGetUniformLocation(screenProgram_, "uMode");
+    uScrScreen_ = glGetUniformLocation(screenProgram_, "uScreen");
 
     solidProgram_ = link(kQuadVs, kSolidFs);
     uSolidMatrix_ = glGetUniformLocation(solidProgram_, "uMatrix");
@@ -197,13 +312,56 @@ void GlRenderer::onResize(int w, int h) {
     width_ = std::max(1, w);
     height_ = std::max(1, h);
     glViewport(0, 0, width_, height_);
+    destroyTargets();  // recreated at the new size when needed
 }
 
-void GlRenderer::releaseTextures() {
-    for (auto& kv : textures_) glDeleteTextures(1, &kv.second);
-    textures_.clear();
-    needsMips_.clear();
+void GlRenderer::destroyTargets() {
+    for (auto& t : targets_) {
+        glDeleteFramebuffers(2, t.fbo);
+        glDeleteTextures(2, t.tex);
+    }
+    targets_.clear();
 }
+
+void GlRenderer::ensureTargets(int depth) {
+    if (targetW_ != width_ || targetH_ != height_) {
+        destroyTargets();
+        targetW_ = width_;
+        targetH_ = height_;
+    }
+    while (int(targets_.size()) <= depth) {
+        Target t;
+        glGenFramebuffers(2, t.fbo);
+        glGenTextures(2, t.tex);
+        for (int i = 0; i < 2; ++i) {
+            glBindTexture(GL_TEXTURE_2D, t.tex[i]);
+            glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, width_, height_);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glBindFramebuffer(GL_FRAMEBUFFER, t.fbo[i]);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.tex[i], 0);
+            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) LOGE("framebuffer incomplete");
+        }
+        targets_.push_back(t);
+    }
+}
+
+void GlRenderer::bindTarget(Target& t) { glBindFramebuffer(GL_FRAMEBUFFER, t.fbo[t.cur]); }
+
+// For an advanced blend: copy the current result into the other buffer and draw
+// there, reading the untouched copy as the backdrop.
+void GlRenderer::beginAdvanced(Target& t) {
+    const int other = 1 - t.cur;
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, t.fbo[t.cur]);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, t.fbo[other]);
+    glBlitFramebuffer(0, 0, width_, height_, 0, 0, width_, height_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    t.cur = other;
+    glBindFramebuffer(GL_FRAMEBUFFER, t.fbo[t.cur]);
+}
+
+// ---------------------------------------------------------------- textures
 
 // Drops textures of layers (or masks) that no longer exist.
 void GlRenderer::purge(const Document& doc) {
@@ -258,7 +416,6 @@ int GlRenderer::sync(Document& doc, bool mipsNow) {
             glBindTexture(GL_TEXTURE_2D, tex);
         }
         if (r.empty()) continue;
-        // Upload only the changed rectangle, reading it straight out of the tile.
         glPixelStorei(GL_UNPACK_ROW_LENGTH, kTileSize);
         glPixelStorei(GL_UNPACK_SKIP_PIXELS, r.x0);
         glPixelStorei(GL_UNPACK_SKIP_ROWS, r.y0);
@@ -280,51 +437,58 @@ int GlRenderer::sync(Document& doc, bool mipsNow) {
     return uploads;
 }
 
+// ---------------------------------------------------------------- drawing
+
 void GlRenderer::setBlend(BlendMode mode) {
     glBlendEquation(GL_FUNC_ADD);
     switch (mode) {
-        case BlendMode::Normal: glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); break;
         case BlendMode::Multiply: glBlendFunc(GL_DST_COLOR, GL_ONE_MINUS_SRC_ALPHA); break;
         case BlendMode::Screen: glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_COLOR); break;
         case BlendMode::Add: glBlendFunc(GL_ONE, GL_ONE); break;
-        case BlendMode::Lighten: glBlendFunc(GL_ONE, GL_ONE); glBlendEquation(GL_MAX); break;
+        default: glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); break;
     }
 }
 
-static void bindUnit(int unit, GLuint tex) {
-    glActiveTexture(GL_TEXTURE0 + unit);
-    glBindTexture(GL_TEXTURE_2D, tex);
-}
-
-void GlRenderer::drawLayer(const Document& doc, int index, int tx0, int ty0, int tx1, int ty1) {
-    const auto& layers = doc.layers();
-    const Layer& layer = *layers[index];
+void GlRenderer::drawLayerTiles(const Ctx& c, int idx, int advancedMode, GLuint dstTex) {
+    const auto& layers = c.doc->layers();
+    const Layer& layer = *layers[idx];
     const Layer* base = nullptr;
     if (layer.clipped()) {
-        for (int j = index - 1; j >= 0; --j)
-            if (!layers[j]->clipped()) { base = layers[j].get(); break; }
-        if (!base || !base->visible()) return;  // nothing to clip to: hidden
+        const uint32_t parent = layer.parent();
+        for (int j = idx - 1; j >= 0; --j) {
+            const Layer& cand = *layers[j];
+            if (cand.parent() != parent) {
+                if (parent != 0 && !c.doc->isDescendantOf(cand, parent)) break;
+                continue;
+            }
+            if (!cand.clipped()) { base = &cand; break; }
+        }
+        if (!base || !base->visible() || base->isGroup()) return;  // nothing to clip to: hidden
     }
-    setBlend(layer.blend());
+    glUseProgram(texProgram_);
+    glUniformMatrix3fv(uTexMatrix_, 1, GL_FALSE, c.m);
     glUniform1f(uTexOpacity_, layer.opacity());
     glUniform1f(uTexUseBase_, base ? 1.0f : 0.0f);
-    for (int ty = ty0; ty <= ty1; ++ty) {
-        for (int tx = tx0; tx <= tx1; ++tx) {
+    glUniform1i(uTexMode_, advancedMode);
+    glUniform2f(uTexScreen_, float(width_), float(height_));
+    if (advancedMode) bindUnit(4, dstTex);
+    for (int ty = c.ty0; ty <= c.ty1; ++ty) {
+        for (int tx = c.tx0; tx <= c.tx1; ++tx) {
             const GLuint color = texture(layer.id(), Channel::Color, tx, ty);
             if (!color) continue;
-            GLuint mask = layer.hasMask() ? texture(layer.id(), Channel::Mask, tx, ty) : 0;
+            const GLuint mask = layer.hasMask() ? texture(layer.id(), Channel::Mask, tx, ty) : 0;
             GLuint baseTex = 0, baseMask = 0;
             if (base) {
                 baseTex = texture(base->id(), Channel::Color, tx, ty);
-                if (!baseTex) continue;  // base is empty here: clipped content invisible
+                if (!baseTex) continue;  // base empty here: clipped content invisible
                 baseMask = base->hasMask() ? texture(base->id(), Channel::Mask, tx, ty) : 0;
             }
             bindUnit(0, color);
             bindUnit(1, mask ? mask : whiteTex_);
             bindUnit(2, baseTex ? baseTex : whiteTex_);
             bindUnit(3, baseMask ? baseMask : whiteTex_);
-            const float w = float(std::min(kTileSize, doc.width() - tx * kTileSize));
-            const float h = float(std::min(kTileSize, doc.height() - ty * kTileSize));
+            const float w = float(std::min(kTileSize, c.doc->width() - tx * kTileSize));
+            const float h = float(std::min(kTileSize, c.doc->height() - ty * kTileSize));
             glUniform2f(uTexOrigin_, float(tx * kTileSize), float(ty * kTileSize));
             glUniform2f(uTexSize_, w, h);
             glUniform2f(uTexUv_, w / kTileSize, h / kTileSize);
@@ -334,26 +498,96 @@ void GlRenderer::drawLayer(const Document& doc, int index, int tx0, int ty0, int
 }
 
 // Pseudo layers (prediction, floating): colour only, normal blend.
-void GlRenderer::drawPlain(uint32_t layerId, float opacity, const Document& doc, int tx0, int ty0, int tx1, int ty1) {
+void GlRenderer::drawPlain(const Ctx& c, uint32_t layerId, float opacity, const float* matrix, bool cull) {
+    glUseProgram(texProgram_);
+    glEnable(GL_BLEND);
     setBlend(BlendMode::Normal);
+    glUniformMatrix3fv(uTexMatrix_, 1, GL_FALSE, matrix);
     glUniform1f(uTexOpacity_, opacity);
     glUniform1f(uTexUseBase_, 0.0f);
+    glUniform1i(uTexMode_, 0);
     bindUnit(1, whiteTex_);
     bindUnit(2, whiteTex_);
     bindUnit(3, whiteTex_);
+    const int tx0 = cull ? c.tx0 : 0, ty0 = cull ? c.ty0 : 0;
+    const int tx1 = cull ? c.tx1 : c.doc->tilesX() - 1, ty1 = cull ? c.ty1 : c.doc->tilesY() - 1;
     for (int ty = ty0; ty <= ty1; ++ty) {
         for (int tx = tx0; tx <= tx1; ++tx) {
             const GLuint color = texture(layerId, Channel::Color, tx, ty);
             if (!color) continue;
             bindUnit(0, color);
-            const float w = float(std::min(kTileSize, doc.width() - tx * kTileSize));
-            const float h = float(std::min(kTileSize, doc.height() - ty * kTileSize));
+            const float w = float(std::min(kTileSize, c.doc->width() - tx * kTileSize));
+            const float h = float(std::min(kTileSize, c.doc->height() - ty * kTileSize));
             glUniform2f(uTexOrigin_, float(tx * kTileSize), float(ty * kTileSize));
             glUniform2f(uTexSize_, w, h);
             glUniform2f(uTexUv_, w / kTileSize, h / kTileSize);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         }
     }
+}
+
+void GlRenderer::compositeTexture(GLuint src, float opacity, BlendMode mode, Target& onto) {
+    GLuint dst = 0;
+    if (mode != BlendMode::Normal) {
+        dst = onto.tex[onto.cur];
+        beginAdvanced(onto);
+        glDisable(GL_BLEND);
+    } else {
+        bindTarget(onto);
+        glEnable(GL_BLEND);
+        setBlend(BlendMode::Normal);
+    }
+    glUseProgram(screenProgram_);
+    glUniform1i(uScrSrc_, 5);
+    glUniform1i(uScrDst_, 4);
+    glUniform1f(uScrOpacity_, opacity);
+    glUniform1i(uScrMode_, int(mode));
+    glUniform2f(uScrScreen_, float(width_), float(height_));
+    bindUnit(5, src);
+    bindUnit(4, dst ? dst : whiteTex_);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glEnable(GL_BLEND);
+}
+
+void GlRenderer::drawItem(const Ctx& c, int idx, int depth) {
+    const Layer& item = *c.doc->layers()[idx];
+    if (item.isGroup()) {
+        if (!item.visible() || item.opacity() <= 0) return;
+        ensureTargets(depth + 1);
+        Target& g = targets_[depth + 1];
+        bindTarget(g);
+        glClearColor(0, 0, 0, 0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        drawRange(c, c.doc->subtreeStart(idx), idx - 1, item.id(), depth + 1);
+        compositeTexture(g.tex[g.cur], item.opacity(), item.blend(), targets_[depth]);
+        return;
+    }
+    if (item.visible() && item.opacity() > 0) {
+        const BlendMode mode = item.blend();
+        if (!c.buffered || mode == BlendMode::Normal) {
+            if (c.buffered) bindTarget(targets_[depth]);
+            glEnable(GL_BLEND);
+            setBlend(mode);
+            drawLayerTiles(c, idx, 0, 0);
+        } else {
+            Target& t = targets_[depth];
+            const GLuint dst = t.tex[t.cur];
+            beginAdvanced(t);
+            glDisable(GL_BLEND);
+            drawLayerTiles(c, idx, int(mode), dst);
+            glEnable(GL_BLEND);
+        }
+    }
+    if (c.buffered) bindTarget(targets_[depth]);
+    if (item.id() == c.doc->overlayTargetLayer() && item.visible())
+        drawPlain(c, kOverlayLayerId, item.opacity(), c.m, true);
+    if (item.id() == c.doc->floatingAboveLayer())
+        drawPlain(c, kFloatingLayerId, item.visible() ? item.opacity() : 0.4f, c.fm, false);
+}
+
+void GlRenderer::drawRange(const Ctx& c, int lo, int hi, uint32_t parent, int depth) {
+    for (int idx = std::max(0, lo); idx <= hi; ++idx)
+        if (c.doc->layers()[idx]->parent() == parent) drawItem(c, idx, depth);
 }
 
 void GlRenderer::rebuildOutline(const Document& doc) {
@@ -382,11 +616,40 @@ int GlRenderer::draw(Document& doc, const ViewTransform& view, double timeMs) {
     const int uploads = sync(doc, view.zoom() < 0.999f || !doc.strokeActive());
     if (doc.selectionVersion() != outlineVersion_) rebuildOutline(doc);
 
+    Ctx c;
+    c.doc = &doc;
+    view.toNdcMatrix(float(width_), float(height_), c.m);
+    float tm[9];
+    homographyToMat3(doc.transform(), tm);
+    mul3(c.m, tm, c.fm);
+    c.buffered = false;
+    for (auto& l : doc.layers())
+        if (l->isGroup() || !fixedFunctionExact(l->blend())) { c.buffered = true; break; }
+
+    // Visible canvas region (axis-aligned box of the 4 screen corners in canvas space).
+    const Vec2 corners[4] = {view.screenToCanvas({0, 0}), view.screenToCanvas({float(width_), 0}),
+                             view.screenToCanvas({0, float(height_)}),
+                             view.screenToCanvas({float(width_), float(height_)})};
+    float minX = corners[0].x, maxX = minX, minY = corners[0].y, maxY = minY;
+    for (auto& p : corners) {
+        minX = std::min(minX, p.x); maxX = std::max(maxX, p.x);
+        minY = std::min(minY, p.y); maxY = std::max(maxY, p.y);
+    }
+    c.tx0 = std::max(0, int(std::floor(minX / kTileSize)));
+    c.ty0 = std::max(0, int(std::floor(minY / kTileSize)));
+    c.tx1 = std::min(doc.tilesX() - 1, int(std::floor(maxX / kTileSize)));
+    c.ty1 = std::min(doc.tilesY() - 1, int(std::floor(maxY / kTileSize)));
+
+    if (c.buffered) {
+        ensureTargets(0);
+        targets_[0].cur = 0;
+        bindTarget(targets_[0]);
+    } else {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+    glViewport(0, 0, width_, height_);
     glClearColor(0.105f, 0.11f, 0.125f, 1.0f);  // workspace
     glClear(GL_COLOR_BUFFER_BIT);
-
-    float m[9];
-    view.toNdcMatrix(float(width_), float(height_), m);
     glBindVertexArray(vao_);
     glEnable(GL_BLEND);
     setBlend(BlendMode::Normal);
@@ -394,64 +657,42 @@ int GlRenderer::draw(Document& doc, const ViewTransform& view, double timeMs) {
     // Canvas paper.
     const Color& bg = doc.background();
     glUseProgram(solidProgram_);
-    glUniformMatrix3fv(uSolidMatrix_, 1, GL_FALSE, m);
+    glUniformMatrix3fv(uSolidMatrix_, 1, GL_FALSE, c.m);
     glUniform2f(uSolidOrigin_, 0, 0);
     glUniform2f(uSolidSize_, float(doc.width()), float(doc.height()));
     glUniform4f(uSolidColor_, bg.r * bg.a, bg.g * bg.a, bg.b * bg.a, bg.a);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
-    // Visible canvas region (axis-aligned box of the 4 screen corners in canvas space).
-    const Vec2 corners[4] = {view.screenToCanvas({0, 0}), view.screenToCanvas({float(width_), 0}),
-                             view.screenToCanvas({0, float(height_)}),
-                             view.screenToCanvas({float(width_), float(height_)})};
-    float minX = corners[0].x, maxX = minX, minY = corners[0].y, maxY = minY;
-    for (auto& c : corners) {
-        minX = std::min(minX, c.x); maxX = std::max(maxX, c.x);
-        minY = std::min(minY, c.y); maxY = std::max(maxY, c.y);
-    }
-    const int tx0 = std::max(0, int(std::floor(minX / kTileSize)));
-    const int ty0 = std::max(0, int(std::floor(minY / kTileSize)));
-    const int tx1 = std::min(doc.tilesX() - 1, int(std::floor(maxX / kTileSize)));
-    const int ty1 = std::min(doc.tilesY() - 1, int(std::floor(maxY / kTileSize)));
-
     glUseProgram(texProgram_);
-    glUniformMatrix3fv(uTexMatrix_, 1, GL_FALSE, m);
     glUniform1i(uTexColor_, 0);
     glUniform1i(uTexMask_, 1);
     glUniform1i(uTexBase_, 2);
     glUniform1i(uTexBaseMask_, 3);
+    glUniform1i(uTexDst_, 4);
     const GLuint sampler = view.zoom() >= 2.0f ? samplerPixel_ : samplerSmooth_;
     for (int u = 0; u < 4; ++u) glBindSampler(u, sampler);
+    glBindSampler(4, 0);
+    glBindSampler(5, 0);
 
-    // Matrix for the floating content: view * transform.
-    float fm[9];
-    float tm[9];
-    affineToMat3(doc.transform(), tm);
-    mul3(m, tm, fm);
+    drawRange(c, 0, int(doc.layers().size()) - 1, 0, 0);
 
-    const uint32_t overlayAbove = doc.overlayTargetLayer();
-    const uint32_t floatingAbove = doc.floatingAboveLayer();
-    for (int i = 0; i < int(doc.layers().size()); ++i) {
-        const Layer& layer = *doc.layers()[i];
-        if (layer.visible() && layer.opacity() > 0) drawLayer(doc, i, tx0, ty0, tx1, ty1);
-        if (layer.id() == overlayAbove && layer.visible())
-            drawPlain(kOverlayLayerId, layer.opacity(), doc, tx0, ty0, tx1, ty1);
-        if (layer.id() == floatingAbove) {
-            // Transformed content may come from anywhere on the canvas: no culling.
-            glUniformMatrix3fv(uTexMatrix_, 1, GL_FALSE, fm);
-            drawPlain(kFloatingLayerId, layer.visible() ? layer.opacity() : 0.4f, doc, 0, 0, doc.tilesX() - 1,
-                      doc.tilesY() - 1);
-            glUniformMatrix3fv(uTexMatrix_, 1, GL_FALSE, m);
-        }
-    }
     for (int u = 0; u < 4; ++u) glBindSampler(u, 0);
     glActiveTexture(GL_TEXTURE0);
+    glEnable(GL_BLEND);
     setBlend(BlendMode::Normal);
+
+    if (c.buffered) {
+        Target& root = targets_[0];
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, root.fbo[root.cur]);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        glBlitFramebuffer(0, 0, width_, height_, 0, 0, width_, height_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
 
     // Selection outline (follows the transform while transforming).
     if (lineVertexCount_ > 0) {
         glUseProgram(lineProgram_);
-        glUniformMatrix3fv(uLineMatrix_, 1, GL_FALSE, doc.transformActive() ? fm : m);
+        glUniformMatrix3fv(uLineMatrix_, 1, GL_FALSE, doc.transformActive() ? c.fm : c.m);
         glUniform1f(uLineZoom_, view.zoom());
         glUniform1f(uLineTime_, float(std::fmod(timeMs, 100000.0)));
         glBindVertexArray(lineVao_);

@@ -1,6 +1,7 @@
 // Private helpers shared by the Document implementation files.
 #pragma once
 
+#include "drouin/blend.h"
 #include "drouin/document.h"
 
 #include <algorithm>
@@ -76,6 +77,9 @@ struct DabShape {
         return (u * u + v * v) * invR2;
     }
 
+    // Position across the tip (-1..1), perpendicular to its angle: for bristles.
+    float across(float dx, float dy) const { return (-dx * sn + dy * cs) * invRound / R; }
+
     void rowSpan(float dy, int& a, int& b) const {
         a = x0; b = x1;
         if (!round) return;
@@ -85,6 +89,18 @@ struct DabShape {
         a = std::max(x0, int(std::floor(cx - h)));
         b = std::min(x1, int(std::ceil(cx + h)) + 1);
     }
+};
+
+// Liquify session: displacement field on a coarse grid (every kLiqCell px).
+// The layer is always re-rendered as original(p + D(p)).
+constexpr int kLiqCell = 4;
+struct Document::LiquifyState {
+    uint32_t layerId = 0;
+    std::shared_ptr<DocState> before;
+    TileMap original;            // the layer's tiles when the session began
+    int gw = 0, gh = 0;          // grid size
+    std::vector<Vec2> field;     // displacement in canvas pixels
+    std::unordered_map<TileKey, Tile*, TileKeyHash> owned;  // tiles created by this session
 };
 
 // Per-stroke working state.
@@ -105,31 +121,12 @@ struct Document::StrokeState {
     std::unordered_map<TileKey, Tile*, TileKeyHash> working;           // owned by the layer
     std::unordered_map<TileKey, std::unique_ptr<uint16_t[]>, TileKeyHash> coverage;
     std::deque<InputSample> recent;                                    // for prediction
+    // Wet paint: colour carried by the brush (premultiplied) and how much paint is left.
+    bool wet = false;
+    float carried[4] = {0, 0, 0, 0};
+    bool carriedInit = false;
+    float load = 1.0f;
+    float bristle[256];          // per-stroke bristle pattern across the tip
 };
-
-// Premultiplied blend of src over dst for a layer blend mode (all channels 0..1).
-// Returns the result in d.
-inline void blendPremul(BlendMode m, const float s[4], float d[4]) {
-    const float sa = s[3], da = d[3];
-    switch (m) {
-        case BlendMode::Normal:
-            for (int i = 0; i < 3; ++i) d[i] = s[i] + d[i] * (1 - sa);
-            break;
-        case BlendMode::Multiply:
-            for (int i = 0; i < 3; ++i) d[i] = s[i] * d[i] + s[i] * (1 - da) + d[i] * (1 - sa);
-            break;
-        case BlendMode::Screen:
-            for (int i = 0; i < 3; ++i) d[i] = s[i] + d[i] - s[i] * d[i];
-            break;
-        case BlendMode::Add:
-            for (int i = 0; i < 3; ++i) d[i] = std::min(1.0f, s[i] + d[i]);
-            d[3] = std::min(1.0f, sa + da);
-            return;
-        case BlendMode::Lighten:
-            for (int i = 0; i < 3; ++i) d[i] = std::max(s[i] * da, d[i] * sa) + s[i] * (1 - da) + d[i] * (1 - sa);
-            break;
-    }
-    d[3] = sa + da * (1 - sa);
-}
 
 }  // namespace drouin

@@ -83,6 +83,11 @@ data class BrushSettings(
     val opacityJitter: Float = 0f,
     val angleJitter: Float = 0f,
     val dabsPerStep: Int = 1,
+    val wetMix: Float = 0f,           // wet media: how much canvas colour the brush picks up
+    val paintLoad: Float = 1f,        // 1 = never runs out
+    val smudge: Boolean = false,      // drags existing colour, adds none
+    val bristles: Float = 0f,         // streaks across the tip
+    val angleFollowsStroke: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("size", size.toDouble()); put("opacity", opacity.toDouble()); put("flow", flow.toDouble())
@@ -94,6 +99,8 @@ data class BrushSettings(
         put("grainScale", grainScale.toDouble()); put("scatter", scatter.toDouble())
         put("sizeJitter", sizeJitter.toDouble()); put("opacityJitter", opacityJitter.toDouble())
         put("angleJitter", angleJitter.toDouble()); put("dabsPerStep", dabsPerStep)
+        put("wetMix", wetMix.toDouble()); put("paintLoad", paintLoad.toDouble()); put("smudge", smudge)
+        put("bristles", bristles.toDouble()); put("angleFollowsStroke", angleFollowsStroke)
     }
 
     companion object {
@@ -111,6 +118,9 @@ data class BrushSettings(
                 sizeJitter = f("sizeJitter", d.sizeJitter), opacityJitter = f("opacityJitter", d.opacityJitter),
                 angleJitter = f("angleJitter", d.angleJitter),
                 dabsPerStep = if (o.has("dabsPerStep")) o.getInt("dabsPerStep") else d.dabsPerStep,
+                wetMix = f("wetMix", d.wetMix), paintLoad = f("paintLoad", d.paintLoad),
+                smudge = o.optBoolean("smudge", d.smudge), bristles = f("bristles", d.bristles),
+                angleFollowsStroke = o.optBoolean("angleFollowsStroke", d.angleFollowsStroke),
             )
         }
     }

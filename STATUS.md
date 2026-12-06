@@ -2,6 +2,30 @@
 
 Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
+## Etapa 4 — Composição avançada, grupos, distorção, liquify, tinta úmida
+
+### Implementado e testado no motor
+- 20 modos de mesclagem (fórmulas W3C): Normal, Multiplicar, Escurecer, Superexposição de cor e linear, Tela, Clarear, Subexposição de cor, Adição, Sobrepor, Luz suave, Luz forte, Diferença, Exclusão, Subtrair, Dividir, Matiz, Saturação, Cor, Luminosidade
+- Clarear agora exato (antes aproximado nas bordas)
+- Grupos de camadas isolados: agrupar, desagrupar, mover para dentro/fora com Subir/Descer, recolher, opacidade e modo do grupo, ocultar, duplicar (com tudo dentro), excluir, achatar mantendo o visual
+- Distorção em perspectiva (homografia) e modo Livre (esticar pelo canto); formas dobradas são recusadas
+- Liquify: empurrar, girar ↻/↺, contrair, expandir, restaurar — sempre reamostrado do original (sem embaçar), respeita a seleção, desfaz/cancela
+- Tinta úmida: pega a cor da tela e mistura, tinta que acaba ao longo do traço, modo borrar, cerdas, ponta que acompanha o traço
+- Formato .dpic v3 (grupos); lê v1 e v2
+
+### Implementado, depende de teste no aparelho
+- Compositor na GPU: caminho direto quando possível; buffers intermediários quando há grupos ou modos avançados
+- Shaders com as mesmas fórmulas do motor (conta-gotas e mesclar batem com a tela)
+- Desenho da camada em transformação com perspectiva correta
+- Barra de transformação com modos; alças maiores em Livre/Distorcer
+- Barra de liquify (modo, tamanho, força, cancelar/aplicar)
+- Categoria Óleo na biblioteca (6 pincéis) e seção "Tinta úmida" nos ajustes
+
+### Limitações conhecidas desta etapa
+- Máscara de recorte não usa grupo como base (só camada comum)
+- Máscara de camada em grupos ainda não
+- Aquarela (difusão e bordas de pigmento) ainda não
+
 ## Etapa 3 — Ferramentas profissionais (terceira entrega)
 
 ### Implementado e testado no motor
@@ -26,10 +50,7 @@ Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 - Cores: quadrado saturação/brilho, matiz, HEX digitável, RGB/HSB, harmonias, recentes, paleta própria, conta-gotas
 
 ### Limitações conhecidas desta etapa
-- Sobrepor, Luz suave e similares ainda não (exigem composição em buffer intermediário)
-- Clarear na GPU é aproximado em bordas suaves (exato em pixels opacos)
-- Grupos de camadas, distorção/perspectiva e liquify: etapa 4
-- Aquarela e óleo realistas (mistura de tinta na tela): etapa do motor de pincéis úmidos
+- (resolvidas na etapa 4: modos avançados, Clarear exato, grupos, distorção, liquify, óleo)
 
 ## Etapa 2 — Motor gráfico (segunda entrega)
 
@@ -75,9 +96,8 @@ Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
 ### Pendente (próximas etapas)
 - Galeria de projetos e nova tela com tamanhos/resoluções
-- Grupos de camadas e modos de mesclagem avançados
-- Importar/exportar pincéis, pincéis úmidos com mistura de cores
-- Liquify, distorção, simetria, réguas, texto, formas, preenchimento
+- Importar/exportar pincéis, aquarela
+- Simetria, réguas, assistentes de perspectiva, texto, formas, preenchimento
 - Exportação PNG/JPEG/WebP/TIFF/PDF/PSD
 - Renderização em buffer frontal (latência abaixo de um quadro) e Vulkan
 - Pincéis com textura e mistura de cores na GPU

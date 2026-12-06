@@ -4,11 +4,101 @@
 
 namespace drouin {
 
+Homography Homography::fromAffine(const Affine& a) {
+    Homography h;
+    h.m[0] = a.a; h.m[1] = a.c; h.m[2] = a.tx;
+    h.m[3] = a.b; h.m[4] = a.d; h.m[5] = a.ty;
+    h.m[6] = 0;   h.m[7] = 0;   h.m[8] = 1;
+    return h;
+}
+
+Vec2 Homography::apply(Vec2 p) const {
+    const float w = m[6] * p.x + m[7] * p.y + m[8];
+    const float iw = std::fabs(w) < 1e-9f ? 0.0f : 1.0f / w;
+    return {(m[0] * p.x + m[1] * p.y + m[2]) * iw, (m[3] * p.x + m[4] * p.y + m[5]) * iw};
+}
+
+Homography Homography::inverse() const {
+    const float* a = m;
+    const float c00 = a[4] * a[8] - a[5] * a[7], c01 = a[5] * a[6] - a[3] * a[8], c02 = a[3] * a[7] - a[4] * a[6];
+    const float det = a[0] * c00 + a[1] * c01 + a[2] * c02;
+    Homography r;
+    if (std::fabs(det) < 1e-12f) return r;
+    const float id = 1.0f / det;
+    r.m[0] = c00 * id;
+    r.m[1] = (a[2] * a[7] - a[1] * a[8]) * id;
+    r.m[2] = (a[1] * a[5] - a[2] * a[4]) * id;
+    r.m[3] = c01 * id;
+    r.m[4] = (a[0] * a[8] - a[2] * a[6]) * id;
+    r.m[5] = (a[2] * a[3] - a[0] * a[5]) * id;
+    r.m[6] = c02 * id;
+    r.m[7] = (a[1] * a[6] - a[0] * a[7]) * id;
+    r.m[8] = (a[0] * a[4] - a[1] * a[3]) * id;
+    return r;
+}
+
+Homography Homography::then(const Homography& n) const {
+    Homography r;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            r.m[i * 3 + j] = n.m[i * 3 + 0] * m[0 * 3 + j] + n.m[i * 3 + 1] * m[1 * 3 + j] + n.m[i * 3 + 2] * m[2 * 3 + j];
+    return r;
+}
+
+bool Homography::isIdentity() const {
+    static const float id[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    for (int i = 0; i < 9; ++i)
+        if (std::fabs(m[i] - id[i]) > 1e-7f) return false;
+    return true;
+}
+
+// Unit square -> quad (Heckbert), composed with rect -> unit square.
+Homography Homography::rectToQuad(const CanvasRect& r, const Vec2 q[4]) {
+    const float sx = q[0].x - q[1].x + q[2].x - q[3].x, sy = q[0].y - q[1].y + q[2].y - q[3].y;
+    float a, b, c, d, e, f, g, h;
+    if (std::fabs(sx) < 1e-6f && std::fabs(sy) < 1e-6f) {
+        a = q[1].x - q[0].x; b = q[3].x - q[0].x; c = q[0].x;
+        d = q[1].y - q[0].y; e = q[3].y - q[0].y; f = q[0].y;
+        g = h = 0;
+    } else {
+        const float dx1 = q[1].x - q[2].x, dx2 = q[3].x - q[2].x, dy1 = q[1].y - q[2].y, dy2 = q[3].y - q[2].y;
+        const float den = dx1 * dy2 - dx2 * dy1;
+        if (std::fabs(den) < 1e-9f) return {};
+        g = (sx * dy2 - dx2 * sy) / den;
+        h = (dx1 * sy - sx * dy1) / den;
+        a = q[1].x - q[0].x + g * q[1].x; b = q[3].x - q[0].x + h * q[3].x; c = q[0].x;
+        d = q[1].y - q[0].y + g * q[1].y; e = q[3].y - q[0].y + h * q[3].y; f = q[0].y;
+    }
+    Homography sq;
+    sq.m[0] = a; sq.m[1] = b; sq.m[2] = c;
+    sq.m[3] = d; sq.m[4] = e; sq.m[5] = f;
+    sq.m[6] = g; sq.m[7] = h; sq.m[8] = 1;
+    const float w = std::max(1e-6f, r.x1 - r.x0), hh = std::max(1e-6f, r.y1 - r.y0);
+    Homography norm;
+    norm.m[0] = 1 / w; norm.m[2] = -r.x0 / w;
+    norm.m[4] = 1 / hh; norm.m[5] = -r.y0 / hh;
+    return norm.then(sq);
+}
+
+void Document::setTransformQuad(const Vec2 quad[4]) {
+    if (!xform_) return;
+    // Reject folded/concave quads: they have no sensible projective mapping.
+    float sign = 0;
+    for (int i = 0; i < 4; ++i) {
+        const Vec2 a = quad[i], b = quad[(i + 1) % 4], c = quad[(i + 2) % 4];
+        const float cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+        if (std::fabs(cross) < 1e-3f) return;
+        if (sign == 0) sign = cross;
+        else if ((cross > 0) != (sign > 0)) return;
+    }
+    xform_->matrix = Homography::rectToQuad(xform_->bounds, quad);
+}
+
 bool Document::beginTransform() {
     if (stroke_) endStroke();
     if (xform_) return true;
     Layer* layer = activeLayer();
-    if (!layer || layer->tileCount() == 0) return false;
+    if (!layer || layer->isGroup() || layer->tileCount() == 0 || liquify_) return false;
 
     auto state = std::make_unique<TransformState>();
     state->layerId = layer->id();
@@ -104,9 +194,9 @@ struct Sampler {
 void Document::commitTransform() {
     if (!xform_) return;
     Layer* layer = layerById(xform_->layerId);
-    const Affine T = xform_->matrix;
+    const Homography T = xform_->matrix;
     if (layer && !T.isIdentity()) {
-        const Affine inv = T.inverse();
+        const Homography inv = T.inverse();
         const CanvasRect b = xform_->bounds;
         const Vec2 corners[4] = {T.apply({b.x0, b.y0}), T.apply({b.x1, b.y0}), T.apply({b.x0, b.y1}),
                                  T.apply({b.x1, b.y1})};

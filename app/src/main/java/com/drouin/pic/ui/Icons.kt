@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 enum class Glyph {
     Undo, Redo, Brush, Eraser, Sliders, Hide, Show, Select, Transform, Layers, Eye, EyeOff, Plus, More,
     Lock, Mask, Picker, Trash, Up, Down, Copy, Merge, Check, Close, FlipH, FlipV, Image, Clip,
+    Folder, ChevronRight, ChevronDown, Swirl, Group,
 }
 
 @Composable
@@ -191,6 +192,32 @@ private fun DrawScope.drawGlyph(g: Glyph, tint: Color) {
             drawPath(path, tint, style = stroke)
             val arrow = Path().apply { moveTo(15f * u, 14f * u); lineTo(18f * u, 17f * u); lineTo(15f * u, 20f * u) }
             drawPath(arrow, tint, style = stroke)
+        }
+        Glyph.Folder, Glyph.Group -> {
+            val path = Path().apply {
+                moveTo(3.5f * u, 7f * u); lineTo(3.5f * u, 18f * u); lineTo(20.5f * u, 18f * u); lineTo(20.5f * u, 8.5f * u)
+                lineTo(12f * u, 8.5f * u); lineTo(10f * u, 6f * u); lineTo(4.5f * u, 6f * u); close()
+            }
+            drawPath(path, tint, style = stroke)
+            if (g == Glyph.Group) {
+                drawLine(tint, p(12f, 10.5f), p(12f, 16f), strokeWidth = 1.6f * u, cap = StrokeCap.Round)
+                drawLine(tint, p(9.25f, 13.25f), p(14.75f, 13.25f), strokeWidth = 1.6f * u, cap = StrokeCap.Round)
+            }
+        }
+        Glyph.ChevronRight, Glyph.ChevronDown -> {
+            val path = Path().apply { moveTo(9.5f * u, 6f * u); lineTo(15.5f * u, 12f * u); lineTo(9.5f * u, 18f * u) }
+            if (g == Glyph.ChevronDown) rotate(90f, p(12f, 12f)) { drawPath(path, tint, style = stroke) }
+            else drawPath(path, tint, style = stroke)
+        }
+        Glyph.Swirl -> {
+            val path = Path().apply {
+                moveTo(12f * u, 12f * u)
+                cubicTo(13.5f * u, 10.5f * u, 15.5f * u, 12f * u, 14.5f * u, 14f * u)
+                cubicTo(13f * u, 17f * u, 8f * u, 16f * u, 7.5f * u, 12.5f * u)
+                cubicTo(7f * u, 8f * u, 12.5f * u, 5f * u, 16.5f * u, 7.5f * u)
+                cubicTo(20.5f * u, 10f * u, 20f * u, 16.5f * u, 16f * u, 19f * u)
+            }
+            drawPath(path, tint, style = stroke)
         }
     }
 }

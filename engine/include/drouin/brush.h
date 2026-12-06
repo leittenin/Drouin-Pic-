@@ -38,6 +38,12 @@ struct BrushParams {
     float opacityJitter = 0.0f;    // 0..1 random flow reduction per dab
     float angleJitter = 0.0f;      // 0..1 => up to +-180 degrees
     int dabsPerStep = 1;           // extra dabs per spacing step (spray), 1..16
+    // Wet media (oil / blending): the brush picks up colour already on the canvas.
+    float wetMix = 0.0f;           // 0 = dry, 1 = the dab colour comes mostly from the canvas
+    float paintLoad = 1.0f;        // 1 = never runs out; lower = paint fades along the stroke
+    bool smudge = false;           // pure smudge: drags existing colour, adds none
+    float bristles = 0.0f;         // 0..1 strength of bristle streaks across the tip
+    bool angleFollowsStroke = false;  // the tip turns with the stroke direction
     Color color{0.08f, 0.08f, 0.1f, 1.0f};
     BlendTool tool = BlendTool::Paint;
 };

@@ -16,8 +16,8 @@ data class BrushPreset(
  * Built-in brushes (original presets tuned for this engine) plus the user's own,
  * stored as JSON in the app's private folder.
  *
- * Categories only list what the engine can render well today. Wet media (watercolour,
- * oil) need colour mixing on the canvas and will come with the brush engine's next stage.
+ * Categories only list what the engine renders well. Oil brushes use the wet engine
+ * (colour pickup, paint load, bristles); watercolour (pigment flow/diffusion) is not done yet.
  */
 class BrushLibrary(private val file: File) {
 
@@ -54,6 +54,25 @@ class BrushLibrary(private val file: File) {
         BrushPreset("aerografo", "Aerógrafo", CAT_PAINT, BrushSettings(
             size = 160f, hardness = 0f, flow = 0.08f, pressureSize = 0.2f, pressureOpacity = 0.8f, spacing = 0.05f,
             tiltRoundness = 0f, stabilization = 0.1f)),
+        // Óleo (tinta úmida: o pincel pega a cor da tela)
+        BrushPreset("oleo-redondo", "Óleo redondo", CAT_OIL, BrushSettings(
+            size = 40f, hardness = 0.8f, wetMix = 0.45f, paintLoad = 0.85f, bristles = 0.6f, angleFollowsStroke = true,
+            grain = 0.15f, pressureSize = 0.5f, pressureOpacity = 0.3f, spacing = 0.06f, stabilization = 0.15f, tiltRoundness = 0f)),
+        BrushPreset("oleo-chato", "Óleo chato", CAT_OIL, BrushSettings(
+            size = 50f, hardness = 0.85f, roundness = 0.3f, angle = 90f, angleFollowsStroke = true, bristles = 0.8f,
+            wetMix = 0.5f, paintLoad = 0.8f, pressureSize = 0.3f, spacing = 0.05f, stabilization = 0.15f, tiltRoundness = 0f)),
+        BrushPreset("mistura", "Pincel de mistura", CAT_OIL, BrushSettings(
+            size = 60f, hardness = 0.5f, opacity = 0.7f, wetMix = 0.9f, paintLoad = 0.6f, bristles = 0.4f,
+            angleFollowsStroke = true, pressureOpacity = 0.6f, spacing = 0.06f, tiltRoundness = 0f)),
+        BrushPreset("espatula", "Espátula", CAT_OIL, BrushSettings(
+            size = 46f, hardness = 1f, roundness = 0.15f, angle = 90f, angleFollowsStroke = true, wetMix = 0.7f,
+            paintLoad = 0.7f, pressureSize = 0.2f, spacing = 0.03f, tiltRoundness = 0f)),
+        BrushPreset("borrar", "Borrar", CAT_OIL, BrushSettings(
+            size = 40f, hardness = 0.4f, flow = 0.6f, smudge = true, pressureOpacity = 0.6f, pressureSize = 0.3f,
+            spacing = 0.05f, tiltRoundness = 0f)),
+        BrushPreset("borrar-cerdas", "Borrar com cerdas", CAT_OIL, BrushSettings(
+            size = 44f, hardness = 0.7f, flow = 0.5f, smudge = true, bristles = 0.7f, angleFollowsStroke = true,
+            pressureOpacity = 0.5f, spacing = 0.05f, tiltRoundness = 0f)),
         // Texturas
         BrushPreset("carvao", "Carvão", CAT_TEXTURE, BrushSettings(
             size = 30f, hardness = 0.7f, grain = 0.85f, grainScale = 1.5f, scatter = 0.1f, sizeJitter = 0.3f,
@@ -123,8 +142,9 @@ class BrushLibrary(private val file: File) {
         const val CAT_SKETCH = "Esboço"
         const val CAT_INK = "Tinta"
         const val CAT_PAINT = "Pintura"
+        const val CAT_OIL = "Óleo"
         const val CAT_TEXTURE = "Texturas"
         const val CAT_CUSTOM = "Meus pincéis"
-        val categories = listOf(CAT_SKETCH, CAT_INK, CAT_PAINT, CAT_TEXTURE, CAT_CUSTOM)
+        val categories = listOf(CAT_SKETCH, CAT_INK, CAT_PAINT, CAT_OIL, CAT_TEXTURE, CAT_CUSTOM)
     }
 }

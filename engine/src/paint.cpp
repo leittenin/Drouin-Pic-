@@ -55,7 +55,7 @@ void Document::beginStroke(const BrushParams& brush) {
     if (stroke_) endStroke();
     if (xform_) return;  // no painting while transforming
     Layer* layer = activeLayer();
-    if (!layer) return;
+    if (!layer || layer->isGroup() || liquify_) return;  // groups hold no pixels
     stroke_ = std::make_unique<StrokeState>();
     stroke_->brush = brush;
     stroke_->layerId = layer->id();
@@ -67,7 +67,25 @@ void Document::beginStroke(const BrushParams& brush) {
     stroke_->maskTarget = brush.tool == BlendTool::Erase ? 255.0f : clamp01(lum) * 255.0f;
     stroke_->lut.build(brush.hardness);
     if (brush.grain > 0) grainTexture();
-    stroke_->sampler = std::make_unique<StrokeSampler>(brush, [this](const Dab& d) { applyDab(d); });
+    stroke_->wet = (brush.wetMix > 0 || brush.smudge) && brush.tool == BlendTool::Paint &&
+                   stroke_->channel == Channel::Color;
+    if (brush.bristles > 0) {
+        // Bristle pattern across the tip: random strands, lightly smoothed, fixed for
+        // the whole stroke so the streaks stay continuous along it.
+        uint32_t h = 0x2545F491u ^ uint32_t(brush.size * 131.0f);
+        float raw[256];
+        for (float& v : raw) {
+            h ^= h << 13; h ^= h >> 17; h ^= h << 5;
+            v = float(h & 0xFFFF) / 65535.0f;
+        }
+        for (int i = 0; i < 256; ++i) {
+            const float v = (raw[(i + 255) % 256] + 2 * raw[i] + raw[(i + 1) % 256]) * 0.25f;
+            stroke_->bristle[i] = std::clamp((v - 0.25f) * 1.8f, 0.0f, 1.0f);
+        }
+    }
+    stroke_->sampler = std::make_unique<StrokeSampler>(brush, [this](const Dab& d) {
+        if (stroke_->wet) applyWetDab(d); else applyDab(d);
+    });
 }
 
 void Document::strokeInput(const InputSample& s) {
@@ -162,6 +180,11 @@ void Document::applyDab(const Dab& d) {
                         if (sel_.inverted) sv = 1.0f - sv;
                         m *= sv;
                     }
+                    if (b.bristles > 0) {
+                        const float a = sh.across((gx + 0.5f) - sh.cx, dy);
+                        const int bi = std::clamp(int((a + 1.0f) * 127.5f), 0, 255);
+                        m *= 1.0f - clamp01(b.bristles) * (1.0f - st.bristle[bi]);
+                    }
                     if (m <= 0) continue;
                     if (!dst) dst = strokeTile(key, &orig, &cov);  // allocate on first real hit
                     float c = cov[i] * (1.0f / 65535.0f);
@@ -205,6 +228,120 @@ void Document::applyDab(const Dab& d) {
                 }
             }
             if (rx0 < rx1) markDirtyRect(lid, key, rx0, ry0, rx1, ry1, st.channel);
+        }
+    }
+}
+
+// Wet paint / smudge: the dab colour is mixed with colour picked up from the
+// canvas under the brush, and each dab is laid directly over what is there
+// (no per-stroke opacity cap: wet paint builds up and drags like the real thing).
+void Document::applyWetDab(const Dab& d) {
+    DabShape sh;
+    if (!sh.init(d, width_, height_)) return;
+    StrokeState& st = *stroke_;
+    const BrushParams& b = st.brush;
+    Layer* layer = layerById(st.layerId);
+    const float* grain = b.grain > 0 ? grainTexture() : nullptr;
+    const float grainAmt = clamp01(b.grain);
+    const float invGrainScale = 1.0f / std::clamp(b.grainScale, 0.25f, 4.0f);
+
+    // 1) What colour is under the brush right now (premultiplied, mask-weighted)?
+    float acc[4] = {0, 0, 0, 0}, wsum = 0;
+    const int step = std::max(1, int(sh.R / 5));
+    for (int gy = sh.y0; gy < sh.y1; gy += step) {
+        for (int gx = sh.x0; gx < sh.x1; gx += step) {
+            const float m = st.lut.at(sh.t2((gx + 0.5f) - sh.cx, (gy + 0.5f) - sh.cy));
+            if (m <= 0) continue;
+            TilePtr t = layer->tile({gx / kTileSize, gy / kTileSize});
+            if (t) {
+                const uint8_t* p = &t->px[((gy % kTileSize) * kTileSize + (gx % kTileSize)) * 4];
+                for (int c = 0; c < 4; ++c) acc[c] += p[c] * (1.0f / 255.0f) * m;
+            }
+            wsum += m;
+        }
+    }
+    float sampled[4] = {0, 0, 0, 0};
+    if (wsum > 0) for (int c = 0; c < 4; ++c) sampled[c] = acc[c] / wsum;
+
+    // 2) Update the paint on the brush.
+    const float fresh[3] = {clamp01(b.color.r), clamp01(b.color.g), clamp01(b.color.b)};
+    float col[4];
+    if (b.smudge) {
+        if (!st.carriedInit) { for (int c = 0; c < 4; ++c) st.carried[c] = sampled[c]; st.carriedInit = true; }
+        for (int c = 0; c < 4; ++c) col[c] = st.carried[c];
+        const float pick = 0.15f + 0.5f * (1.0f - clamp01(b.flow));
+        for (int c = 0; c < 4; ++c) st.carried[c] += (sampled[c] - st.carried[c]) * pick;
+    } else {
+        if (!st.carriedInit) { for (int c = 0; c < 3; ++c) st.carried[c] = fresh[c]; st.carried[3] = 1; st.carriedInit = true; }
+        // pick up canvas colour (straight), weighted by how much paint is there
+        if (sampled[3] > 0.01f) {
+            const float pick = clamp01(b.wetMix) * sampled[3] * 0.6f;
+            for (int c = 0; c < 3; ++c) st.carried[c] += (sampled[c] / sampled[3] - st.carried[c]) * pick;
+        }
+        const float mix = clamp01(b.wetMix);
+        for (int c = 0; c < 3; ++c) col[c] = fresh[c] * (1 - mix) + st.carried[c] * mix;
+        col[3] = 1.0f;
+        // the brush keeps some of what it just laid down
+        for (int c = 0; c < 3; ++c) st.carried[c] += (col[c] - st.carried[c]) * 0.25f;
+        st.load = std::max(0.0f, st.load - (1.0f - clamp01(b.paintLoad)) * 0.015f);
+    }
+    // opacityCap already includes pressure -> opacity; paint fades as the load runs out.
+    const float strength = clamp01(d.opacityCap) * (b.smudge ? 1.0f : (0.08f + 0.92f * st.load) * clamp01(d.flow));
+    if (strength <= 0 || col[3] <= 0.001f) return;
+
+    // 3) Lay the dab directly over the working pixels.
+    for (int ty = sh.y0 / kTileSize; ty <= (sh.y1 - 1) / kTileSize; ++ty) {
+        for (int tx = sh.x0 / kTileSize; tx <= (sh.x1 - 1) / kTileSize; ++tx) {
+            const TileKey key{tx, ty};
+            const int ox = tx * kTileSize, oy = ty * kTileSize;
+            const uint8_t* orig = nullptr;
+            uint16_t* cov = nullptr;
+            uint8_t* dst = nullptr;
+            int rx0 = kTileSize, rx1 = 0, ry0 = kTileSize, ry1 = 0;
+            for (int gy = std::max(sh.y0, oy); gy < std::min(sh.y1, oy + kTileSize); ++gy) {
+                const float dy = (gy + 0.5f) - sh.cy;
+                int a0, a1;
+                sh.rowSpan(dy, a0, a1);
+                a0 = std::max(a0, ox);
+                a1 = std::min(a1, ox + kTileSize);
+                const float* bayerRow = &kBayer[(gy & 3) * 4];
+                for (int gx = a0; gx < a1; ++gx) {
+                    float m = st.lut.at(sh.t2((gx + 0.5f) - sh.cx, dy)) * strength;
+                    if (m <= 0) continue;
+                    if (grain) {
+                        const int gxx = int(gx * invGrainScale) & (kTileSize - 1);
+                        const int gyy = int(gy * invGrainScale) & (kTileSize - 1);
+                        m *= 1.0f - grainAmt * (1.0f - grain[gyy * kTileSize + gxx]);
+                    }
+                    if (b.bristles > 0) {
+                        const int bi = std::clamp(int((sh.across((gx + 0.5f) - sh.cx, dy) + 1.0f) * 127.5f), 0, 255);
+                        m *= 1.0f - clamp01(b.bristles) * (1.0f - st.bristle[bi]);
+                    }
+                    if (sel_.active) m *= sel_.value(gx, gy) * (1.0f / 255.0f);
+                    if (m <= 0.002f) continue;
+                    if (!dst) dst = strokeTile(key, &orig, &cov);
+                    const int lx = gx - ox, ly = gy - oy;
+                    uint8_t* p = dst + (ly * kTileSize + lx) * 4;
+                    const float dth = bayerRow[gx & 3];
+                    const float ca = col[3] * m;  // premultiplied colour alpha for this pixel
+                    if (st.alphaLock) {
+                        const float oa = p[3] / 255.0f;
+                        for (int c = 0; c < 3; ++c) {
+                            const float straight = col[c] / std::max(col[3], 1e-4f);
+                            p[c] = std::min(p[3], to8(p[c] * (1 - m) + straight * oa * 255.0f * m, dth));
+                        }
+                    } else {
+                        for (int c = 0; c < 3; ++c) p[c] = to8(p[c] * (1 - ca) + col[c] * m * 255.0f, dth);
+                        p[3] = to8(p[3] * (1 - ca) + ca * 255.0f, dth);
+                        for (int c = 0; c < 3; ++c) p[c] = std::min(p[c], p[3]);
+                    }
+                    if (lx < rx0) rx0 = lx;
+                    if (lx >= rx1) rx1 = lx + 1;
+                    if (ly < ry0) ry0 = ly;
+                    if (ly >= ry1) ry1 = ly + 1;
+                }
+            }
+            if (rx0 < rx1) markDirtyRect(st.layerId, key, rx0, ry0, rx1, ry1);
         }
     }
 }
@@ -273,7 +410,9 @@ void Document::updatePrediction(float horizonMs) {
     clearPrediction();
     if (!stroke_ || horizonMs <= 0) return;
     // Erasing, masks and alpha-locked painting can't be previewed by an additive overlay.
-    if (stroke_->brush.tool == BlendTool::Erase || stroke_->channel == Channel::Mask || stroke_->alphaLock) return;
+    if (stroke_->brush.tool == BlendTool::Erase || stroke_->channel == Channel::Mask || stroke_->alphaLock ||
+        stroke_->wet)
+        return;
     const auto& rec = stroke_->recent;
     if (rec.size() < 3) return;
     const InputSample& last = rec.back();

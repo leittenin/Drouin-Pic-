@@ -17,7 +17,7 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /** What a single pen/finger does on the canvas, decided by the current tool. */
-enum class PrimaryAction { Draw, SelectRect, SelectEllipse, SelectLasso, MoveContent, Pick }
+enum class PrimaryAction { Draw, SelectRect, SelectEllipse, SelectLasso, MoveContent, Pick, Liquify }
 
 /**
  * The drawing surface. Rendering happens on the GLSurfaceView thread; input is read
@@ -52,6 +52,10 @@ class CanvasView(
         fun onSelectionDone(points: FloatArray)
         fun onTransformGesture(fx: Float, fy: Float, tx: Float, ty: Float, scale: Float, dRot: Float)
         fun onPick(x: Float, y: Float)
+        /** Screen corners of the transform box (x0,y0..x3,y3) when corners can be dragged. */
+        fun transformHandles(): FloatArray?
+        fun onTransformCorner(corner: Int, x: Float, y: Float)
+        fun onLiquifyDab(x: Float, y: Float, dx: Float, dy: Float)
     }
 
     private enum class Mode { Idle, Primary, Navigating, Finishing }
@@ -67,6 +71,20 @@ class CanvasView(
     private var stylusSeen = false
     private val samples = FloatArray(6 * 64)
     private val lasso = ArrayList<Float>()
+    private var cornerIndex = -1
+    private var liqX = 0f
+    private var liqY = 0f
+    private val handleRadius = 36f * context.resources.displayMetrics.density
+    // Twirl/pinch/expand/restore keep working while the pen is held still.
+    private val liquifyHold = object : Runnable {
+        override fun run() {
+            if (mode == Mode.Primary && action == PrimaryAction.Liquify) {
+                listener.onLiquifyDab(liqX, liqY, 0f, 0f)
+                requestRender()
+                postDelayed(this, 30)
+            }
+        }
+    }
 
     // gesture state
     private var gA = -1
@@ -195,6 +213,23 @@ class CanvasView(
                 requestRender()
             }
             PrimaryAction.SelectLasso -> { lasso.clear(); lasso.add(startX); lasso.add(startY) }
+            PrimaryAction.MoveContent -> {
+                cornerIndex = -1
+                listener.transformHandles()?.let { h ->
+                    var best = handleRadius
+                    for (k in 0 until 4) {
+                        val d = hypot(h[k * 2] - startX, h[k * 2 + 1] - startY)
+                        if (d < best) { best = d; cornerIndex = k }
+                    }
+                }
+            }
+            PrimaryAction.Liquify -> {
+                liqX = startX; liqY = startY
+                listener.onLiquifyDab(startX, startY, 0f, 0f)
+                requestRender()
+                removeCallbacks(liquifyHold)
+                postDelayed(liquifyHold, 60)
+            }
             else -> Unit
         }
     }
@@ -217,7 +252,24 @@ class CanvasView(
                 listener.onSelectionPreview(lasso.toFloatArray())
             }
             PrimaryAction.MoveContent -> {
-                listener.onTransformGesture(lastX, lastY, x, y, 1f, 0f)
+                if (cornerIndex >= 0) listener.onTransformCorner(cornerIndex, x, y)
+                else listener.onTransformGesture(lastX, lastY, x, y, 1f, 0f)
+                requestRender()
+            }
+            PrimaryAction.Liquify -> {
+                // A dab every few pixels of movement, carrying the movement since the last one.
+                val pts = ArrayList<Float>()
+                for (h in 0 until ev.historySize) { pts.add(ev.getHistoricalX(i, h)); pts.add(ev.getHistoricalY(i, h)) }
+                pts.add(x); pts.add(y)
+                var k = 0
+                while (k < pts.size) {
+                    val px = pts[k]; val py = pts[k + 1]
+                    if (hypot(px - liqX, py - liqY) >= 4f) {
+                        listener.onLiquifyDab(px, py, px - liqX, py - liqY)
+                        liqX = px; liqY = py
+                    }
+                    k += 2
+                }
                 requestRender()
             }
             PrimaryAction.Pick -> Unit
@@ -247,6 +299,7 @@ class CanvasView(
             }
             PrimaryAction.MoveContent -> listener.onDocumentChanged()
             PrimaryAction.Pick -> listener.onPick(x, y)
+            PrimaryAction.Liquify -> { removeCallbacks(liquifyHold); listener.onViewChanged() }
         }
     }
 
@@ -258,6 +311,7 @@ class CanvasView(
                 requestRender()
             }
             PrimaryAction.SelectRect, PrimaryAction.SelectEllipse, PrimaryAction.SelectLasso -> listener.onSelectionPreview(null)
+            PrimaryAction.Liquify -> removeCallbacks(liquifyHold)
             else -> Unit
         }
     }
