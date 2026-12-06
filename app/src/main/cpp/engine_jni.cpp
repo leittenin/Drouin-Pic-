@@ -23,6 +23,7 @@
 #include "drouin/document.h"
 #include "drouin/fileio.h"
 #include "drouin/preview.h"
+#include "drouin/export.h"
 #include "drouin/view.h"
 #include "gl_renderer.h"
 
@@ -842,6 +843,109 @@ Java_com_drouin_pic_engine_NativeEngine_nativeHistoryLabels(JNIEnv* env, jobject
     jbyteArray arr = env->NewByteArray(jsize(out.size()));
     env->SetByteArrayRegion(arr, 0, jsize(out.size()), reinterpret_cast<const jbyte*>(out.data()));
     return arr;
+}
+
+// mode: 0 none, 1 vertical, 2 horizontal, 3 quadrant, 4 radial, 5 kaleidoscope (centre = canvas centre)
+JNIEXPORT void JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeSetSymmetry(JNIEnv*, jobject, jlong h, jint mode, jint count) {
+    auto* c = ctx(h);
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    c->drainLocked();
+    Symmetry s;
+    s.mode = SymmetryMode(std::clamp(mode, 0, 5));
+    s.cx = c->doc->width() * 0.5f;
+    s.cy = c->doc->height() * 0.5f;
+    s.count = count;
+    c->doc->setSymmetry(s);
+}
+
+JNIEXPORT void JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeSetGrid(JNIEnv*, jobject, jlong h, jint spacing) {
+    auto* c = ctx(h);
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    c->renderer.setGrid(spacing);
+}
+
+// Bucket fill at a screen point.
+JNIEXPORT jboolean JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeFill(JNIEnv*, jobject, jlong h, jfloat sx, jfloat sy, jint argb, jfloat tolerance,
+                                                    jboolean allLayers, jint gapClose, jint expand) {
+    auto* c = ctx(h);
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    c->drainLocked();
+    Vec2 p;
+    {
+        std::lock_guard<std::mutex> q(c->queueMutex);
+        p = c->view.screenToCanvas({sx, sy});
+    }
+    FillParams f;
+    f.x = p.x; f.y = p.y;
+    const uint32_t v = uint32_t(argb);
+    f.color = {((v >> 16) & 255) / 255.0f, ((v >> 8) & 255) / 255.0f, (v & 255) / 255.0f, 1};
+    f.tolerance = tolerance;
+    f.allLayers = allLayers;
+    f.gapClose = gapClose;
+    f.expand = expand;
+    return c->doc->fill(f);
+}
+
+// Composited image as [w, h, argb...] (straight alpha). withPaper composites over the paper.
+JNIEXPORT jintArray JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeFlatten(JNIEnv* env, jobject, jlong h, jboolean withPaper) {
+    auto* c = ctx(h);
+    std::vector<uint8_t> rgba;
+    int w, hh;
+    {
+        std::lock_guard<std::mutex> lock(c->docMutex);
+        c->drainLocked();
+        rgba = c->doc->flattenRGBA(withPaper);
+        w = c->doc->width();
+        hh = c->doc->height();
+    }
+    const size_t n = size_t(w) * hh;
+    jintArray out = env->NewIntArray(jsize(n + 2));
+    if (!out) return nullptr;  // out of memory: Kotlin reports it
+    const jint dims[2] = {w, hh};
+    env->SetIntArrayRegion(out, 0, 2, dims);
+    std::vector<jint> row(static_cast<size_t>(w));
+    for (int y = 0; y < hh; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const uint8_t* p = &rgba[(size_t(y) * w + x) * 4];
+            row[x] = jint((uint32_t(p[3]) << 24) | (uint32_t(p[0]) << 16) | (uint32_t(p[1]) << 8) | p[2]);
+        }
+        env->SetIntArrayRegion(out, jsize(2 + size_t(y) * w), w, row.data());
+    }
+    return out;
+}
+
+// format: 0 PSD, 1 TIFF. Writes to `path` (a temp file the app then copies where the user chose).
+JNIEXPORT jboolean JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeExport(JNIEnv* env, jobject, jlong h, jint format, jstring path, jfloat dpi) {
+    auto* c = ctx(h);
+    const std::string out = str(env, path);
+    std::string err;
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    c->drainLocked();
+    bool ok;
+    if (format == 0) {
+        ok = writePsd(*c->doc, out, dpi, &err);
+    } else {
+        const std::vector<uint8_t> rgba = c->doc->flattenRGBA(false);
+        ok = writeTiff(rgba.data(), c->doc->width(), c->doc->height(), dpi, out, &err);
+    }
+    if (!ok) LOGI("export failed: %s", err.c_str());
+    return ok;
+}
+
+JNIEXPORT void JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeSetBrushColorJitter(JNIEnv*, jobject, jlong h, jfloat hue, jfloat sat,
+                                                                   jfloat value, jboolean perStroke) {
+    auto* c = ctx(h);
+    std::lock_guard<std::mutex> q(c->queueMutex);
+    c->brush.hueJitter = hue;
+    c->brush.satJitter = sat;
+    c->brush.valJitter = value;
+    c->brush.colorJitterPerStroke = perStroke;
 }
 
 }  // extern "C"

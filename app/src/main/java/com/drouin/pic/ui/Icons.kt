@@ -23,6 +23,7 @@ enum class Glyph {
     Lock, Mask, Picker, Trash, Up, Down, Copy, Merge, Check, Close, FlipH, FlipV, Image, Clip,
     Folder, ChevronRight, ChevronDown, Swirl, Group,
     CatSketch, CatInk, CatPaint, CatOil, CatTexture, CatMine,
+    Fill, Shapes, Text, Symmetry, Export, Grid, Tools, Gallery,
 }
 
 @Composable
@@ -275,6 +276,59 @@ private fun DrawScope.drawGlyph(g: Glyph, tint: Color) {
             }
             star.close()
             drawPath(star, tint, style = stroke)
+        }
+        Glyph.Fill -> {
+            // tilted bucket with a drop
+            rotate(-20f, p(11f, 13f)) {
+                drawRoundRect(tint, topLeft = p(5f, 8f), size = Size(11f * u, 11f * u), cornerRadius = CornerRadius(2f * u), style = stroke)
+                drawLine(tint, p(7f, 8f), p(10.5f, 3.5f), strokeWidth = 1.8f * u, cap = StrokeCap.Round)
+                drawLine(tint, p(14f, 8f), p(10.5f, 3.5f), strokeWidth = 1.8f * u, cap = StrokeCap.Round)
+            }
+            val drop = Path().apply { moveTo(19f * u, 13f * u); cubicTo(21.5f * u, 16.5f * u, 21.5f * u, 19.5f * u, 19f * u, 19.5f * u); cubicTo(16.5f * u, 19.5f * u, 16.5f * u, 16.5f * u, 19f * u, 13f * u) }
+            drawPath(drop, tint)
+        }
+        Glyph.Shapes -> {
+            drawCircle(tint, 4.5f * u, p(8.5f, 8.5f), style = stroke)
+            drawRoundRect(tint, topLeft = p(11f, 11f), size = Size(9f * u, 9f * u), cornerRadius = CornerRadius(1.5f * u), style = stroke)
+        }
+        Glyph.Text -> {
+            drawLine(tint, p(5.5f, 5.5f), p(18.5f, 5.5f), strokeWidth = 2f * u, cap = StrokeCap.Round)
+            drawLine(tint, p(12f, 5.5f), p(12f, 19f), strokeWidth = 2f * u, cap = StrokeCap.Round)
+            drawLine(tint, p(9f, 19f), p(15f, 19f), strokeWidth = 1.6f * u, cap = StrokeCap.Round)
+        }
+        Glyph.Symmetry -> {
+            drawLine(tint, p(12f, 3f), p(12f, 21f), strokeWidth = 1.4f * u, cap = StrokeCap.Round,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(2f * u, 2f * u)))
+            val wing = Path().apply { moveTo(10f * u, 12f * u); cubicTo(4f * u, 4f * u, 2.5f * u, 12f * u, 5f * u, 15f * u); cubicTo(6.5f * u, 17f * u, 9f * u, 16f * u, 10f * u, 12f * u) }
+            drawPath(wing, tint, style = stroke)
+            val m = androidx.compose.ui.graphics.Matrix().apply { translate(24f * u, 0f); scale(-1f, 1f) }
+            wing.transform(m)
+            drawPath(wing, tint, style = stroke)
+        }
+        Glyph.Export -> {
+            val box = Path().apply { moveTo(8f * u, 9f * u); lineTo(5f * u, 9f * u); lineTo(5f * u, 20f * u); lineTo(19f * u, 20f * u); lineTo(19f * u, 9f * u); lineTo(16f * u, 9f * u) }
+            drawPath(box, tint, style = stroke)
+            drawLine(tint, p(12f, 3.5f), p(12f, 14f), strokeWidth = 1.8f * u, cap = StrokeCap.Round)
+            val arrow = Path().apply { moveTo(8.5f * u, 7f * u); lineTo(12f * u, 3.5f * u); lineTo(15.5f * u, 7f * u) }
+            drawPath(arrow, tint, style = stroke)
+        }
+        Glyph.Grid -> {
+            drawRoundRect(tint, topLeft = p(4f, 4f), size = Size(16f * u, 16f * u), cornerRadius = CornerRadius(2f * u), style = stroke)
+            for (k in listOf(9.33f, 14.66f)) {
+                drawLine(tint, p(k, 4f), p(k, 20f), strokeWidth = 1.3f * u)
+                drawLine(tint, p(4f, k), p(20f, k), strokeWidth = 1.3f * u)
+            }
+        }
+        Glyph.Tools -> {
+            // compass-like: a circle with four ticks (the "other tools" drawer)
+            drawCircle(tint, 7f * u, p(12f, 12f), style = stroke)
+            drawCircle(tint, 1.8f * u, p(12f, 12f))
+            for ((a, b) in listOf(p(12f, 2.5f) to p(12f, 5f), p(12f, 19f) to p(12f, 21.5f), p(2.5f, 12f) to p(5f, 12f), p(19f, 12f) to p(21.5f, 12f)))
+                drawLine(tint, a, b, strokeWidth = 1.8f * u, cap = StrokeCap.Round)
+        }
+        Glyph.Gallery -> {
+            for ((x, y) in listOf(4f to 4f, 13f to 4f, 4f to 13f, 13f to 13f))
+                drawRoundRect(tint, topLeft = p(x, y), size = Size(7f * u, 7f * u), cornerRadius = CornerRadius(1.5f * u), style = stroke)
         }
     }
 }

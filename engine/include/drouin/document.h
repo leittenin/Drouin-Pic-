@@ -64,6 +64,23 @@ struct Homography {
     bool isAffine() const { return m[6] == 0 && m[7] == 0 && m[8] == 1; }
 };
 
+enum class SymmetryMode : uint8_t { None = 0, Vertical = 1, Horizontal = 2, Quadrant = 3, Radial = 4, Kaleidoscope = 5 };
+
+struct Symmetry {
+    SymmetryMode mode = SymmetryMode::None;
+    float cx = 0, cy = 0;  // centre / axis position (canvas px)
+    int count = 6;         // radial segments
+};
+
+struct FillParams {
+    float x = 0, y = 0;          // seed (canvas px)
+    Color color{0, 0, 0, 1};
+    float tolerance = 0.1f;      // 0..1 colour distance accepted as "same region"
+    bool allLayers = false;      // reference = visible composite (else the active layer)
+    int gapClose = 0;            // smart fill: close line gaps up to this many px
+    int expand = 1;              // grow the fill under anti-aliased edges (px)
+};
+
 enum class LiquifyMode : uint8_t { Push = 0, TwirlCW = 1, TwirlCCW = 2, Pinch = 3, Expand = 4, Restore = 5 };
 
 enum class SelectMode : uint8_t { Replace = 0, Add = 1, Subtract = 2 };
@@ -181,6 +198,21 @@ public:
     const Layer& overlay() const { return overlay_; }
     uint32_t overlayTargetLayer() const { return overlayTarget_; }
 
+    // ---- Symmetry (applies to brush strokes) ----
+    void setSymmetry(const Symmetry& s) { symmetry_ = s; }
+    const Symmetry& symmetry() const { return symmetry_; }
+
+    // ---- Fill (bucket). Returns false when nothing was filled. ----
+    bool fill(const FillParams& p);
+
+    // ---- Export support ----
+    // Composited image, straight-alpha RGBA8, row-major. withPaper=false keeps the
+    // background transparent (for PNG/WebP/TIFF/PSD); true composites over the paper.
+    std::vector<uint8_t> flattenRGBA(bool withPaper) const;
+    // One item's own pixels as straight RGBA in its bounding box (for PSD layers).
+    // Returns false when the layer is empty.
+    bool layerPixels(uint32_t id, Channel ch, int* x0, int* y0, int* w, int* h, std::vector<uint8_t>* rgba) const;
+
     // ---- Selection ----
     void selectPolygon(const std::vector<Vec2>& pts, SelectMode mode);
     void selectRect(float x0, float y0, float x1, float y1, SelectMode mode);
@@ -256,6 +288,7 @@ private:
     // painting (paint.cpp)
     void applyDab(const Dab& d);
     void applyWetDab(const Dab& d);
+    template <class F> void forEachSymmetric(const Dab& d, F&& f) const;
     void applyOverlayDab(const Dab& d);
     uint8_t* strokeTile(TileKey k, const uint8_t** original, uint16_t** coverage);
 
@@ -303,6 +336,7 @@ private:
     uint32_t overlayTarget_ = 0;
     std::vector<std::pair<TileKey, TileRect>> overlayTouched_;
     Selection sel_;
+    Symmetry symmetry_;
     Layer floating_{kFloatingLayerId, "flutuante"};
     std::unique_ptr<TransformState> xform_;
     std::unique_ptr<LiquifyState> liquify_;

@@ -37,6 +37,8 @@ public:
     void onResize(int w, int h);
     // Returns the number of texture uploads done for this frame.
     int draw(Document& doc, const ViewTransform& view, double timeMs);
+    // Grid overlay every `spacing` canvas pixels (0 = off).
+    void setGrid(int spacing) { gridSpacing_ = spacing; }
 
 private:
     struct TexKey {
@@ -79,6 +81,7 @@ private:
     void beginAdvanced(Target& t);  // copies cur -> other and makes other current
     void setBlend(BlendMode mode);
     void rebuildOutline(const Document& doc);
+    void drawGuides(const Document& doc, const float m[9], float zoom);
     GLuint compile(GLenum type, const char* src);
     GLuint link(const char* vs, const char* fs);
 
@@ -106,7 +109,9 @@ private:
     const TileProgram& useTileProgram(bool advanced);
     bool linkOk_ = true;
     GLint uSolidMatrix_ = -1, uSolidOrigin_ = -1, uSolidSize_ = -1, uSolidColor_ = -1;
-    GLint uLineMatrix_ = -1, uLineZoom_ = -1, uLineTime_ = -1;
+    GLint uLineMatrix_ = -1, uLineZoom_ = -1, uLineTime_ = -1, uLineSolid_ = -1;
+    GLuint guideVao_ = 0, guideVbo_ = 0;
+    int gridSpacing_ = 0;
     GLint uScrSrc_ = -1, uScrDst_ = -1, uScrOpacity_ = -1, uScrMode_ = -1, uScrScreen_ = -1;
     uint32_t structureVersion_ = 0;
     std::unordered_map<TexKey, GLuint, TexKeyHash> textures_;

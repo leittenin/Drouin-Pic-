@@ -1,5 +1,9 @@
 package com.drouin.pic.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -140,6 +144,8 @@ fun BrushPanel(vm: CanvasViewModel) {
     var tab by remember { mutableStateOf(0) }
     val preset = vm.library.find(presetId)
 
+    val importBrush = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.importBrush(uri) }
+    val exportBrush = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri -> if (uri != null) vm.exportBrush(uri) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -166,6 +172,12 @@ fun BrushPanel(vm: CanvasViewModel) {
                         }
                         if (row.size == 1) Spacer(Modifier.weight(1f))
                     }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallButton("Importar pincel", Modifier.weight(1f)) { importBrush.launch(arrayOf("*/*")) }
+                SmallButton("Exportar este", Modifier.weight(1f)) {
+                    exportBrush.launch((preset?.name ?: "pincel").replace(Regex("[^\\p{L}\\p{N} _-]"), "") + ".dpbrush")
                 }
             }
         } else {
@@ -278,6 +290,13 @@ fun BrushSettingsEditor(s: BrushSettings, isEraser: Boolean, onChange: ((BrushSe
                 PillSlider("Duração da tinta", s.paintLoad, if (s.paintLoad >= 0.995f) "infinita" else pct(s.paintLoad), { v -> onChange { it.copy(paintLoad = v) } })
             }
         }
+        if (!isEraser) {
+            SectionLabel("Dinâmica de cor")
+            PillSlider("Variação de matiz", s.hueJitter, pct(s.hueJitter), { v -> onChange { it.copy(hueJitter = v) } })
+            PillSlider("Variação de saturação", s.satJitter, pct(s.satJitter), { v -> onChange { it.copy(satJitter = v) } })
+            PillSlider("Variação de brilho", s.valJitter, pct(s.valJitter), { v -> onChange { it.copy(valJitter = v) } })
+            ToggleRow("Variar uma vez por traço", s.colorJitterPerStroke) { on -> onChange { it.copy(colorJitterPerStroke = on) } }
+        }
         PillSlider("Cerdas", s.bristles, pct(s.bristles), { v -> onChange { it.copy(bristles = v) } })
         ToggleRow("Ponta acompanha o traço", s.angleFollowsStroke) { on -> onChange { it.copy(angleFollowsStroke = on) } }
     }
@@ -329,14 +348,19 @@ fun ColorPanel(vm: CanvasViewModel, onPick: () -> Unit) {
                 GlyphIcon(Glyph.Picker, Dp.Text)
             }
         }
-        SatValSquare(hsv) { s, v -> vm.setColor(hsv.copy(s = s, v = v)) }
+        var wheel by remember { mutableStateOf(false) }
+        Segmented(listOf("Quadrado", "Roda"), if (wheel) 1 else 0, { wheel = it == 1 }, Modifier.fillMaxWidth())
+        if (wheel) ColorWheel(hsv) { h, sat -> vm.setColor(hsv.copy(h = h, s = sat, v = if (hsv.v < 0.2f) 1f else hsv.v)) }
+        else SatValSquare(hsv) { s, v -> vm.setColor(hsv.copy(s = s, v = v)) }
         val hues = (0..6).map { Color(Rgb.fromHsv(it * 60f, 1f, 1f).toArgb()) }
         PillSlider("Matiz", hsv.h / 360f, "${hsv.h.roundToInt()}°", { v -> vm.setHue(v * 360f) }, track = Brush.horizontalGradient(hues))
         PillSlider("Saturação", hsv.s, pct(hsv.s), { v -> vm.setColor(vm.color.value.copy(s = v)) },
             track = Brush.horizontalGradient(listOf(Color(Rgb.fromHsv(hsv.h, 0f, hsv.v).toArgb()), Color(Rgb.fromHsv(hsv.h, 1f, hsv.v).toArgb()))))
         PillSlider("Brilho", hsv.v, pct(hsv.v), { v -> vm.setColor(vm.color.value.copy(v = v)) },
             track = Brush.horizontalGradient(listOf(Color.Black, Color(Rgb.fromHsv(hsv.h, hsv.s, 1f).toArgb()))))
+        val hsl = hslOf(rgb)
         BasicText("RGB ${(rgb.r * 255).roundToInt()}, ${(rgb.g * 255).roundToInt()}, ${(rgb.b * 255).roundToInt()}   ·   HSB ${hsv.h.roundToInt()}°, ${pct(hsv.s)}, ${pct(hsv.v)}", style = Dp.small)
+        BasicText("HSL ${hsl.first.roundToInt()}°, ${pct(hsl.second)}, ${pct(hsl.third)}", style = Dp.small)
 
         SectionLabel("Harmonias")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -350,17 +374,79 @@ fun ColorPanel(vm: CanvasViewModel, onPick: () -> Unit) {
                 history.forEach { c -> Swatch(c, onTap = { vm.setColorRgb(Rgb.fromArgb(c)) }) }
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            SectionLabel("Paleta")
-            Spacer(Modifier.weight(1f))
-            BasicText("segure para remover", style = Dp.small.copy(color = Dp.TextDisabled))
+        val palIdx by vm.paletteIndex.collectAsState()
+        val userIdx = vm.builtInPalettes.size
+        SectionLabel("Paletas")
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            vm.builtInPalettes.forEachIndexed { i, (name, _) -> Chip(name, selected = i == palIdx) { vm.selectPalette(i) } }
+            Chip("Minha paleta", selected = palIdx >= userIdx) { vm.selectPalette(userIdx) }
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            palette.forEach { c -> Swatch(c, onTap = { vm.setColorRgb(Rgb.fromArgb(c)) }, onLongPress = { vm.removeFromPalette(c) }) }
-            Box(Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)).border(1.dp, Dp.Hairline, RoundedCornerShape(9.dp))
-                .pointerInput(Unit) { detectTapGestures { vm.addToPalette() } }, contentAlignment = Alignment.Center) {
-                GlyphIcon(Glyph.Plus, Dp.TextMuted, Modifier.size(18.dp))
+        if (palIdx < userIdx) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                vm.builtInPalettes[palIdx].second.forEach { c -> Swatch(c, onTap = { vm.setColorRgb(Rgb.fromArgb(c)) }) }
             }
+        } else {
+            BasicText("Toque + para guardar a cor atual · segure uma cor para remover", style = Dp.small.copy(color = Dp.TextDisabled))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                palette.forEach { c -> Swatch(c, onTap = { vm.setColorRgb(Rgb.fromArgb(c)) }, onLongPress = { vm.removeFromPalette(c) }) }
+                Box(Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)).border(1.dp, Dp.Hairline, RoundedCornerShape(9.dp))
+                    .pointerInput(Unit) { detectTapGestures { vm.addToPalette() } }, contentAlignment = Alignment.Center) {
+                    GlyphIcon(Glyph.Plus, Dp.TextMuted, Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+}
+
+private fun hslOf(c: Rgb): Triple<Float, Float, Float> {
+    val mx = maxOf(c.r, c.g, c.b); val mn = minOf(c.r, c.g, c.b)
+    val l = (mx + mn) / 2f
+    val d = mx - mn
+    if (d < 1e-6f) return Triple(0f, 0f, l)
+    val sat = d / (1f - kotlin.math.abs(2f * l - 1f))
+    val h = when (mx) {
+        c.r -> 60f * (((c.g - c.b) / d) % 6f)
+        c.g -> 60f * ((c.b - c.r) / d + 2f)
+        else -> 60f * ((c.r - c.g) / d + 4f)
+    }.let { if (it < 0) it + 360f else it }
+    return Triple(h, sat.coerceIn(0f, 1f), l)
+}
+
+/** Hue around the circle, saturation from the centre out (brightness on its own slider). */
+@Composable
+private fun ColorWheel(hsv: Hsv, onChange: (Float, Float) -> Unit) {
+    val cb by rememberUpdatedState(onChange)
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        androidx.compose.foundation.Canvas(
+            Modifier.size(220.dp).pointerInput(Unit) {
+                fun pick(o: androidx.compose.ui.geometry.Offset) {
+                    val cx = size.width / 2f; val cy = size.height / 2f
+                    val dx = o.x - cx; val dy = o.y - cy
+                    val r = kotlin.math.sqrt(dx * dx + dy * dy) / (minOf(cx, cy))
+                    var h = Math.toDegrees(kotlin.math.atan2(dy.toDouble(), dx.toDouble())).toFloat()
+                    if (h < 0) h += 360f
+                    cb(h, r.coerceIn(0f, 1f))
+                }
+                awaitEachGesture {
+                    val down = awaitFirstDown(); pick(down.position); down.consume()
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val ch = ev.changes.firstOrNull() ?: break
+                        if (!ch.pressed) break
+                        pick(ch.position); ch.consume()
+                    }
+                }
+            },
+        ) {
+            val r = size.minDimension / 2f
+            val sweep = (0..12).map { Color(Rgb.fromHsv(it * 30f, 1f, hsv.v).toArgb()) }
+            drawCircle(Brush.sweepGradient(sweep, center), r)
+            val grey = Color(Rgb.fromHsv(0f, 0f, hsv.v).toArgb())
+            drawCircle(Brush.radialGradient(listOf(grey, grey.copy(alpha = 0f)), center, r), r)
+            val a = Math.toRadians(hsv.h.toDouble())
+            val p = androidx.compose.ui.geometry.Offset(center.x + (kotlin.math.cos(a) * hsv.s * r).toFloat(), center.y + (kotlin.math.sin(a) * hsv.s * r).toFloat())
+            drawCircle(Color.Black.copy(alpha = 0.5f), 11.dp.toPx(), p, style = androidx.compose.ui.graphics.drawscope.Stroke(4.dp.toPx()))
+            drawCircle(Color.White, 11.dp.toPx(), p, style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))
         }
     }
 }

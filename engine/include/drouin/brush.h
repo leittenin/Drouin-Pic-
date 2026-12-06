@@ -44,6 +44,11 @@ struct BrushParams {
     bool smudge = false;           // pure smudge: drags existing colour, adds none
     float bristles = 0.0f;         // 0..1 strength of bristle streaks across the tip
     bool angleFollowsStroke = false;  // the tip turns with the stroke direction
+    // Colour dynamics: random variation of the brush colour (0..1 each).
+    float hueJitter = 0.0f;        // up to +-180 degrees
+    float satJitter = 0.0f;
+    float valJitter = 0.0f;
+    bool colorJitterPerStroke = false;  // vary once per stroke instead of every dab
     Color color{0.08f, 0.08f, 0.1f, 1.0f};
     BlendTool tool = BlendTool::Paint;
 };

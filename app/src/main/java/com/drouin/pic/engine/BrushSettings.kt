@@ -88,6 +88,10 @@ data class BrushSettings(
     val smudge: Boolean = false,      // drags existing colour, adds none
     val bristles: Float = 0f,         // streaks across the tip
     val angleFollowsStroke: Boolean = false,
+    val hueJitter: Float = 0f,        // colour dynamics
+    val satJitter: Float = 0f,
+    val valJitter: Float = 0f,
+    val colorJitterPerStroke: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("size", size.toDouble()); put("opacity", opacity.toDouble()); put("flow", flow.toDouble())
@@ -101,6 +105,8 @@ data class BrushSettings(
         put("angleJitter", angleJitter.toDouble()); put("dabsPerStep", dabsPerStep)
         put("wetMix", wetMix.toDouble()); put("paintLoad", paintLoad.toDouble()); put("smudge", smudge)
         put("bristles", bristles.toDouble()); put("angleFollowsStroke", angleFollowsStroke)
+        put("hueJitter", hueJitter.toDouble()); put("satJitter", satJitter.toDouble()); put("valJitter", valJitter.toDouble())
+        put("colorJitterPerStroke", colorJitterPerStroke)
     }
 
     companion object {
@@ -121,6 +127,8 @@ data class BrushSettings(
                 wetMix = f("wetMix", d.wetMix), paintLoad = f("paintLoad", d.paintLoad),
                 smudge = o.optBoolean("smudge", d.smudge), bristles = f("bristles", d.bristles),
                 angleFollowsStroke = o.optBoolean("angleFollowsStroke", d.angleFollowsStroke),
+                hueJitter = f("hueJitter", d.hueJitter), satJitter = f("satJitter", d.satJitter), valJitter = f("valJitter", d.valJitter),
+                colorJitterPerStroke = o.optBoolean("colorJitterPerStroke", d.colorJitterPerStroke),
             )
         }
     }

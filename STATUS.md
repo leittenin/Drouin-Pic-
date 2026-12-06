@@ -2,6 +2,33 @@
 
 Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
+## Etapa 6 — Produto completo (galeria, exportação, ferramentas restantes)
+
+### Implementado e testado no motor
+- Balde de tinta: tolerância, referência só da camada ou de todas, fechar falhas do contorno (até 16 px), respeita seleção, borda suavizada
+- Simetria: vertical, horizontal, quatro quadrantes, radial (2–24) e caleidoscópio, para pincel, borracha e formas
+- Formas: linha, retângulo e elipse traçadas com o pincel atual
+- Exportação PSD com camadas, grupos, máscaras, modos, opacidade e nomes; TIFF com resolução (ppp)
+- Achatar imagem; miniatura do projeto
+
+### Implementado, depende de teste no aparelho
+- Galeria de projetos com miniaturas: criar, abrir, renomear, duplicar, excluir, importar .dpic
+- Nova tela com tamanhos prontos (A4, A5, HD, 4K, quadrinho…) ou personalizados, com limite pela memória do aparelho
+- Exportar: PNG, JPEG, WebP, TIFF, PDF, PSD e .dpic, com fundo transparente quando o formato permite
+- Gaveta de ferramentas: Seleção, Transformar, Liquify, Preencher, Formas, Texto, Simetria, Conta-gotas, Exportar
+- Texto como nova camada (5 fontes, tamanho, negrito, alinhamento) já pronto para mover/girar
+- Grade sobreposta com espaçamento ajustável; eixos de simetria visíveis
+- Roda de cores, leitura RGB/HSB/HSL, biblioteca de paletas prontas + paleta própria
+- Pincéis: importar/exportar (.dpbrush), dinâmica de cor (matiz, saturação, brilho, por carimbo ou por traço)
+- Preferências: vibração liga/desliga, ferramentas à direita no tablet
+
+### Ainda não implementado (honesto)
+- Aquarela com difusão de pigmento
+- Assistente de perspectiva com pontos de fuga
+- Perfis de cor além de sRGB (P3, CMYK)
+- Texto editável depois de inserido (vira pixels na camada)
+- Máscara em grupo e grupo como base de recorte
+
 ## Etapa 5 — Identidade visual, painéis e interações
 
 ### Implementado e testado no motor

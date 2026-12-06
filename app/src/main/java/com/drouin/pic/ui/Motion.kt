@@ -18,9 +18,10 @@ import androidx.compose.ui.platform.LocalView
 
 /** Light haptic ticks, used sparingly: taps on controls and "snap" moments. */
 object Haptics {
-    fun tap(view: View) { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
-    fun tick(view: View) { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
-    fun confirm(view: View) { view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
+    @Volatile var enabled = true  // user setting (view menu)
+    fun tap(view: View) { if (enabled) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
+    fun tick(view: View) { if (enabled) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+    fun confirm(view: View) { if (enabled) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
 }
 
 /**

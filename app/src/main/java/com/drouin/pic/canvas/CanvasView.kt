@@ -17,7 +17,7 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /** What a single pen/finger does on the canvas, decided by the current tool. */
-enum class PrimaryAction { Draw, SelectRect, SelectEllipse, SelectLasso, MoveContent, Pick, Liquify }
+enum class PrimaryAction { Draw, SelectRect, SelectEllipse, SelectLasso, MoveContent, Pick, Liquify, Fill, ShapeLine, ShapeRect, ShapeEllipse }
 
 /**
  * The drawing surface. Rendering happens on the GLSurfaceView thread; input is read
@@ -56,6 +56,10 @@ class CanvasView(
         fun transformHandles(): FloatArray?
         fun onTransformCorner(corner: Int, x: Float, y: Float)
         fun onLiquifyDab(x: Float, y: Float, dx: Float, dy: Float)
+        fun onFill(x: Float, y: Float)
+        /** Shape tool: outline being dragged (null = none) and the final shape. */
+        fun onShapePreview(points: FloatArray?, closed: Boolean)
+        fun onShapeDone(points: FloatArray, closed: Boolean, uptime: Long)
     }
 
     private enum class Mode { Idle, Primary, Navigating, Finishing }
@@ -272,9 +276,17 @@ class CanvasView(
                 }
                 requestRender()
             }
-            PrimaryAction.Pick -> Unit
+            PrimaryAction.ShapeLine, PrimaryAction.ShapeRect, PrimaryAction.ShapeEllipse ->
+                listener.onShapePreview(shapeFor(x, y), action != PrimaryAction.ShapeLine)
+            PrimaryAction.Pick, PrimaryAction.Fill -> Unit
         }
         lastX = x; lastY = y
+    }
+
+    private fun shapeFor(x: Float, y: Float): FloatArray = when (action) {
+        PrimaryAction.ShapeLine -> floatArrayOf(startX, startY, x, y)
+        PrimaryAction.ShapeRect -> { val a = action; action = PrimaryAction.SelectRect; val r = shapePoints(x, y); action = a; r }
+        else -> { val a = action; action = PrimaryAction.SelectEllipse; val r = shapePoints(x, y); action = a; r }
     }
 
     private fun endPrimary(ev: MotionEvent) {
@@ -300,6 +312,11 @@ class CanvasView(
             PrimaryAction.MoveContent -> listener.onDocumentChanged()
             PrimaryAction.Pick -> listener.onPick(x, y)
             PrimaryAction.Liquify -> { removeCallbacks(liquifyHold); listener.onViewChanged() }
+            PrimaryAction.Fill -> if (hypot(x - startX, y - startY) < touchSlop * 2) listener.onFill(x, y)
+            PrimaryAction.ShapeLine, PrimaryAction.ShapeRect, PrimaryAction.ShapeEllipse -> {
+                listener.onShapePreview(null, false)
+                if (hypot(x - startX, y - startY) > touchSlop) listener.onShapeDone(shapeFor(x, y), action != PrimaryAction.ShapeLine, ev.eventTime)
+            }
         }
     }
 
@@ -312,6 +329,7 @@ class CanvasView(
             }
             PrimaryAction.SelectRect, PrimaryAction.SelectEllipse, PrimaryAction.SelectLasso -> listener.onSelectionPreview(null)
             PrimaryAction.Liquify -> removeCallbacks(liquifyHold)
+            PrimaryAction.ShapeLine, PrimaryAction.ShapeRect, PrimaryAction.ShapeEllipse -> listener.onShapePreview(null, false)
             else -> Unit
         }
     }

@@ -4,9 +4,11 @@
 #include "drouin/document.h"
 #include "drouin/fileio.h"
 #include "drouin/preview.h"
+#include "drouin/export.h"
 #include "drouin/view.h"
 
 #include <chrono>
+#include <cstring>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -834,6 +836,144 @@ static void testBrushPreview() {
     CHECK((b[0] >> 24) == 0);  // corner stays clear
 }
 
+
+static void testSymmetryAndJitter() {
+    std::puts("simetria e variação de cor");
+    Document doc(400, 400);
+    Symmetry sym; sym.mode = SymmetryMode::Vertical; sym.cx = 200; sym.cy = 200;
+    doc.setSymmetry(sym);
+    dot(doc, hardBlack(20), 100, 150);
+    CHECK(doc.samplePixel(300, 150).r < 0.05f);     // mirrored copy
+    CHECK(doc.history().undoCount() == 1);           // one stroke, one step
+    sym.mode = SymmetryMode::Radial; sym.count = 4;
+    doc.setSymmetry(sym);
+    dot(doc, hardBlack(20), 200, 100);
+    CHECK(doc.samplePixel(300, 200).r < 0.05f && doc.samplePixel(200, 300).r < 0.05f && doc.samplePixel(100, 200).r < 0.05f);
+    sym.mode = SymmetryMode::Kaleidoscope; sym.count = 3;
+    doc.setSymmetry(sym);
+    Document k(400, 400);
+    k.setSymmetry(sym);
+    dot(k, hardBlack(10), 260, 170);                 // mirror across the horizontal axis
+    CHECK(k.samplePixel(260, 230).r < 0.05f);
+    // colour dynamics per dab produce varied hues in one stroke
+    Document c(600, 100);
+    BrushParams j = hardBlack(16); j.color = {1, 0, 0, 1}; j.hueJitter = 0.6f;
+    line(c, j, {20, 50}, {580, 50}, 1.0f, 80);
+    float minG = 1, maxG = 0, minB = 1, maxB = 0;
+    for (int x = 40; x < 560; x += 13) { Color p = c.samplePixel(x, 50); minG = std::min(minG, p.g); maxG = std::max(maxG, p.g); minB = std::min(minB, p.b); maxB = std::max(maxB, p.b); }
+    CHECK(maxG - minG > 0.2f || maxB - minB > 0.2f);
+    // per stroke: one colour for the whole stroke
+    Document c2(600, 100);
+    j.colorJitterPerStroke = true;
+    line(c2, j, {20, 50}, {580, 50}, 1.0f, 80);
+    Color a = c2.samplePixel(100, 50), b = c2.samplePixel(500, 50);
+    NEAR(a.r, b.r, 0.02); NEAR(a.g, b.g, 0.02); NEAR(a.b, b.b, 0.02);
+}
+
+static void testFill() {
+    std::puts("preenchimento: tolerância, falhas, seleção, todas as camadas");
+    Document doc(300, 300);
+    // a closed square outline with a 3 px gap on the right side
+    BrushParams pen = hardBlack(4);
+    line(doc, pen, {50, 50}, {250, 50});
+    line(doc, pen, {50, 250}, {250, 250});
+    line(doc, pen, {50, 50}, {50, 250});
+    line(doc, pen, {250, 50}, {250, 146});
+    line(doc, pen, {250, 154}, {250, 250});
+    FillParams f; f.x = 150; f.y = 150; f.color = {1, 0, 0, 1}; f.tolerance = 0.2f;
+    // plain fill leaks through the gap and floods the whole canvas
+    CHECK(doc.fill(f));
+    CHECK(doc.samplePixel(10, 10).g < 0.05f);
+    doc.undo();
+    NEAR(doc.samplePixel(150, 150).g, 1.0, 0.001);
+    // smart fill closes the gap: inside red, outside untouched
+    f.gapClose = 10;
+    CHECK(doc.fill(f));
+    CHECK(doc.samplePixel(150, 150).r > 0.99f && doc.samplePixel(150, 150).g < 0.01f);
+    NEAR(doc.samplePixel(10, 10).g, 1.0, 0.001);
+    NEAR(doc.samplePixel(280, 150).g, 1.0, 0.001);
+    doc.undo();
+    // reference "all layers": fill on an empty layer, bounded by lines on the layer below
+    doc.newLayer();
+    f.allLayers = true;
+    CHECK(doc.fill(f));
+    CHECK(doc.activeLayer()->tileCount() > 0);
+    CHECK(doc.samplePixel(150, 150).r > 0.99f);
+    NEAR(doc.samplePixel(10, 10).g, 1.0, 0.001);
+    doc.undo();
+    // selection limits the fill
+    doc.selectRect(0, 0, 150, 300, SelectMode::Replace);
+    f.x = 100;  // the seed must be inside the selection
+    CHECK(doc.fill(f));
+    CHECK(doc.samplePixel(100, 150).g < 0.01f);
+    NEAR(doc.samplePixel(200, 150).g, 1.0, 0.001);
+}
+
+static uint32_t be32(const std::vector<uint8_t>& b, size_t at) { return (uint32_t(b[at]) << 24) | (uint32_t(b[at + 1]) << 16) | (uint32_t(b[at + 2]) << 8) | b[at + 3]; }
+
+static void testExport() {
+    std::puts("exportação: PackBits, PSD com camadas/grupos/máscara, TIFF, achatar");
+    // PackBits round trip
+    std::vector<uint8_t> src = {1, 1, 1, 1, 2, 3, 4, 4, 4, 5};
+    std::vector<uint8_t> packed;
+    packBits(src.data(), int(src.size()), packed);
+    std::vector<uint8_t> back;
+    for (size_t i = 0; i < packed.size();) {
+        int8_t n = int8_t(packed[i++]);
+        if (n >= 0) { for (int k = 0; k <= n; ++k) back.push_back(packed[i++]); }
+        else if (n != -128) { for (int k = 0; k < 1 - n; ++k) back.push_back(packed[i]); ++i; }
+    }
+    CHECK(back == src);
+    // document with a group, a mask and a blend mode
+    Document doc(320, 200, {1, 1, 1, 1});
+    BrushParams red = hardBlack(60); red.color = {1, 0, 0, 1};
+    dot(doc, red, 80, 100);
+    const uint32_t top = doc.newLayer();
+    dot(doc, hardBlack(40), 200, 100);
+    doc.setLayerBlend(top, BlendMode::Multiply);
+    doc.setLayerName(top, "Sombra ç");
+    doc.addMask(top);
+    doc.setPaintTarget(Channel::Mask);
+    dot(doc, hardBlack(10), 200, 100);
+    doc.setPaintTarget(Channel::Color);
+    doc.newGroup(top);
+    // flatten matches the composite
+    auto flat = doc.flattenRGBA(true);
+    CHECK(flat.size() == 320u * 200u * 4u);
+    Color c = doc.samplePixel(80, 100);
+    NEAR(flat[(100 * 320 + 80) * 4 + 0] / 255.0, c.r, 0.01);
+    NEAR(flat[(100 * 320 + 80) * 4 + 1] / 255.0, c.g, 0.01);
+    auto clear = doc.flattenRGBA(false);
+    CHECK(clear[(5 * 320 + 5) * 4 + 3] == 0);   // no paper: transparent
+    std::string err;
+    CHECK(writePsd(doc, "/tmp/drouin.psd", 300, &err));
+    FILE* f = std::fopen("/tmp/drouin.psd", "rb");
+    std::vector<uint8_t> psd;
+    if (f) { int ch; while ((ch = std::fgetc(f)) != EOF) psd.push_back(uint8_t(ch)); std::fclose(f); }
+    CHECK(psd.size() > 100 && std::memcmp(psd.data(), "8BPS", 4) == 0);
+    CHECK(be32(psd, 14) == 200 && be32(psd, 18) == 320);
+    // skip colour mode + resources, read layer count
+    size_t at = 26;
+    at += 4 + be32(psd, at);           // colour mode data
+    at += 4 + be32(psd, at);           // image resources
+    at += 4;                           // layer & mask section length
+    at += 4;                           // layer info length
+    const int count = int16_t((psd[at] << 8) | psd[at + 1]);
+    CHECK(count == 4);                 // red, divider, shadow, group
+    bool hasName = false, hasMul = false, hasLsct = false;
+    for (size_t i = 0; i + 4 < psd.size() && i < 200000; ++i) {
+        if (!std::memcmp(&psd[i], "luni", 4)) hasName = true;
+        if (!std::memcmp(&psd[i], "mul ", 4)) hasMul = true;
+        if (!std::memcmp(&psd[i], "lsct", 4)) hasLsct = true;
+    }
+    CHECK(hasName && hasMul && hasLsct);
+    CHECK(writeTiff(flat.data(), 320, 200, 300, "/tmp/drouin.tif", &err));
+    FILE* t = std::fopen("/tmp/drouin.tif", "rb");
+    char hdr[4] = {0};
+    if (t) { CHECK(std::fread(hdr, 1, 4, t) == 4); std::fclose(t); }
+    CHECK(hdr[0] == 'I' && hdr[1] == 'I' && hdr[2] == 42);
+}
+
 static void benchmark() {
     std::puts("desempenho (referência no host)");
     Document doc(4000, 4000);
@@ -888,6 +1028,9 @@ int main() {
     testLiquify();
     testWetPaint();
     testBrushPreview();
+    testSymmetryAndJitter();
+    testFill();
+    testExport();
     benchmark();
     std::printf("\n%d verificações, %d falhas\n", g_passed + g_failed, g_failed);
     return g_failed ? 1 : 0;

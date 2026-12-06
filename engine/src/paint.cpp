@@ -5,6 +5,86 @@
 
 namespace drouin {
 
+namespace {
+void rgbToHsv(float r, float g, float b, float& h, float& s, float& v) {
+    const float mx = std::max(r, std::max(g, b)), mn = std::min(r, std::min(g, b)), d = mx - mn;
+    v = mx;
+    s = mx > 0 ? d / mx : 0;
+    if (d <= 0) { h = 0; return; }
+    if (mx == r) h = 60.0f * std::fmod((g - b) / d, 6.0f);
+    else if (mx == g) h = 60.0f * ((b - r) / d + 2);
+    else h = 60.0f * ((r - g) / d + 4);
+    if (h < 0) h += 360;
+}
+void hsvToRgb(float h, float s, float v, float& r, float& g, float& b) {
+    h = std::fmod(std::fmod(h, 360.0f) + 360.0f, 360.0f) / 60.0f;
+    const float c = v * s, x = c * (1 - std::fabs(std::fmod(h, 2.0f) - 1)), m = v - c;
+    float rr = 0, gg = 0, bb = 0;
+    switch (int(h)) {
+        case 0: rr = c; gg = x; break;
+        case 1: rr = x; gg = c; break;
+        case 2: gg = c; bb = x; break;
+        case 3: gg = x; bb = c; break;
+        case 4: rr = x; bb = c; break;
+        default: rr = c; bb = x; break;
+    }
+    r = rr + m; g = gg + m; b = bb + m;
+}
+uint32_t g_jitterSeed = 0x1234567u;
+float jrand() {  // -1..1
+    g_jitterSeed ^= g_jitterSeed << 13; g_jitterSeed ^= g_jitterSeed >> 17; g_jitterSeed ^= g_jitterSeed << 5;
+    return float(g_jitterSeed & 0xFFFFFF) / float(0x800000) - 1.0f;
+}
+// Brush colour with colour dynamics applied.
+Color jitterColor(const BrushParams& b) {
+    if (b.hueJitter <= 0 && b.satJitter <= 0 && b.valJitter <= 0) return b.color;
+    float h, s, v;
+    rgbToHsv(clamp01(b.color.r), clamp01(b.color.g), clamp01(b.color.b), h, s, v);
+    h += jrand() * 180.0f * clamp01(b.hueJitter);
+    s = clamp01(s + jrand() * clamp01(b.satJitter));
+    v = clamp01(v + jrand() * clamp01(b.valJitter));
+    Color out = b.color;
+    hsvToRgb(h, s, v, out.r, out.g, out.b);
+    return out;
+}
+bool hasColorJitter(const BrushParams& b) { return b.hueJitter > 0 || b.satJitter > 0 || b.valJitter > 0; }
+}  // namespace
+
+// Calls f for the dab and each of its symmetric copies.
+template <class F>
+void Document::forEachSymmetric(const Dab& d, F&& f) const {
+    const Symmetry& s = symmetry_;
+    f(d);
+    if (s.mode == SymmetryMode::None) return;
+    const float pi = 3.14159265358979f;
+    auto mirrorX = [&](Dab m) { m.x = 2 * s.cx - m.x; m.angle = pi - m.angle; return m; };
+    auto mirrorY = [&](Dab m) { m.y = 2 * s.cy - m.y; m.angle = -m.angle; return m; };
+    auto rotate = [&](Dab m, float a) {
+        const float c = std::cos(a), sn = std::sin(a), x = m.x - s.cx, y = m.y - s.cy;
+        m.x = s.cx + x * c - y * sn;
+        m.y = s.cy + x * sn + y * c;
+        m.angle += a;
+        return m;
+    };
+    switch (s.mode) {
+        case SymmetryMode::Vertical: f(mirrorX(d)); break;
+        case SymmetryMode::Horizontal: f(mirrorY(d)); break;
+        case SymmetryMode::Quadrant: f(mirrorX(d)); f(mirrorY(d)); f(mirrorY(mirrorX(d))); break;
+        case SymmetryMode::Radial:
+        case SymmetryMode::Kaleidoscope: {
+            const int n = std::clamp(s.count, 2, 32);
+            const Dab mirrored = mirrorY(d);  // reflection across the horizontal axis
+            for (int k = 0; k < n; ++k) {
+                const float a = 2 * pi * k / n;
+                if (k > 0) f(rotate(d, a));
+                if (s.mode == SymmetryMode::Kaleidoscope) f(rotate(mirrored, a));
+            }
+            break;
+        }
+        default: break;
+    }
+}
+
 const float* grainTexture() {
     static float tex[kTilePixels];
     static bool built = false;
@@ -67,7 +147,11 @@ void Document::beginStroke(const BrushParams& brush) {
     stroke_->maskTarget = brush.tool == BlendTool::Erase ? 255.0f : clamp01(lum) * 255.0f;
     stroke_->lut.build(brush.hardness);
     if (brush.grain > 0) grainTexture();
-    stroke_->wet = (brush.wetMix > 0 || brush.smudge) && brush.tool == BlendTool::Paint &&
+    if (hasColorJitter(brush) && brush.colorJitterPerStroke) stroke_->brush.color = jitterColor(brush);
+    const bool perDabColor = hasColorJitter(brush) && !brush.colorJitterPerStroke;
+    // Per-dab colour changes need dabs laid one over another (the "wet" path), not the
+    // single-colour coverage model.
+    stroke_->wet = (brush.wetMix > 0 || brush.smudge || perDabColor) && brush.tool == BlendTool::Paint &&
                    stroke_->channel == Channel::Color;
     if (brush.bristles > 0) {
         // Bristle pattern across the tip: random strands, lightly smoothed, fixed for
@@ -84,7 +168,9 @@ void Document::beginStroke(const BrushParams& brush) {
         }
     }
     stroke_->sampler = std::make_unique<StrokeSampler>(brush, [this](const Dab& d) {
-        if (stroke_->wet) applyWetDab(d); else applyDab(d);
+        forEachSymmetric(d, [this](const Dab& s) {
+            if (stroke_->wet) applyWetDab(s); else applyDab(s);
+        });
     });
 }
 
@@ -264,7 +350,8 @@ void Document::applyWetDab(const Dab& d) {
     if (wsum > 0) for (int c = 0; c < 4; ++c) sampled[c] = acc[c] / wsum;
 
     // 2) Update the paint on the brush.
-    const float fresh[3] = {clamp01(b.color.r), clamp01(b.color.g), clamp01(b.color.b)};
+    const Color jc = (hasColorJitter(b) && !b.colorJitterPerStroke) ? jitterColor(b) : b.color;
+    const float fresh[3] = {clamp01(jc.r), clamp01(jc.g), clamp01(jc.b)};
     float col[4];
     if (b.smudge) {
         if (!st.carriedInit) { for (int c = 0; c < 4; ++c) st.carried[c] = sampled[c]; st.carriedInit = true; }
@@ -431,7 +518,7 @@ void Document::updatePrediction(float horizonMs) {
     if (len > maxDist) step = step * (maxDist / len);
 
     StrokeSampler ghost = *stroke_->sampler;  // continue from the current stroke state
-    ghost.setSink([this](const Dab& d) { applyOverlayDab(d); });
+    ghost.setSink([this](const Dab& d) { forEachSymmetric(d, [this](const Dab& s) { applyOverlayDab(s); }); });
     for (int i = 1; i <= 2; ++i) {
         InputSample s = last;
         s.x = last.x + step.x * (i / 2.0f);

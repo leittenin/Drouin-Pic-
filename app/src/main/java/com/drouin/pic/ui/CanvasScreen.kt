@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.drouin.pic.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -12,6 +14,8 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,6 +67,10 @@ import com.drouin.pic.SaveStatus
 import com.drouin.pic.SelectShape
 import com.drouin.pic.Tool
 import com.drouin.pic.TransformMode
+import com.drouin.pic.ShapeKind
+import com.drouin.pic.TextFont
+import com.drouin.pic.ExportFormat
+import com.drouin.pic.engine.SymmetryMode
 import com.drouin.pic.engine.LiquifyMode
 import com.drouin.pic.canvas.CanvasView
 import com.drouin.pic.canvas.PrimaryAction
@@ -72,20 +80,22 @@ import com.drouin.pic.engine.ViewAction
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
-private enum class Panel { None, Brush, Color, Layers, View }
+private enum class Panel { None, Brush, Color, Layers, View, Tools, Symmetry, Text, Export }
 
 @Composable
 fun CanvasScreen(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (Boolean) -> Unit) {
     val engine by vm.engine.collectAsState()
     val message by vm.message.collectAsState()
     var selectionPreview by remember { mutableStateOf<FloatArray?>(null) }
+    var shapePreview by remember { mutableStateOf<Pair<FloatArray, Boolean>?>(null) }
     Box(Modifier.fillMaxSize().background(Dp.Workspace)) {
         val e = engine
         if (e == null) {
             Logo(Modifier.align(Alignment.Center))
         } else {
-            CanvasHost(vm, e) { selectionPreview = it }
+            CanvasHost(vm, e, { shapePreview = it }) { selectionPreview = it }
             SelectionPreview(selectionPreview)
+            ShapePreview(shapePreview)
             TransformOverlay(vm)
             Chrome(vm, immersive, onImmersiveChange)
         }
@@ -108,7 +118,7 @@ fun CanvasScreen(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (Bo
 }
 
 @Composable
-private fun CanvasHost(vm: CanvasViewModel, engine: Engine, onPreview: (FloatArray?) -> Unit) {
+private fun CanvasHost(vm: CanvasViewModel, engine: Engine, onShape: (Pair<FloatArray, Boolean>?) -> Unit, onPreview: (FloatArray?) -> Unit) {
     val lifecycleOwner = LocalLifecycleOwner.current
     var viewRef by remember { mutableStateOf<CanvasView?>(null) }
     AndroidView(
@@ -124,6 +134,12 @@ private fun CanvasHost(vm: CanvasViewModel, engine: Engine, onPreview: (FloatArr
                     }
                     vm.tool.value == Tool.Transform -> PrimaryAction.MoveContent
                     vm.tool.value == Tool.Liquify -> PrimaryAction.Liquify
+                    vm.tool.value == Tool.Fill -> PrimaryAction.Fill
+                    vm.tool.value == Tool.Shape -> when (vm.shapeKind.value) {
+                        ShapeKind.Line -> PrimaryAction.ShapeLine
+                        ShapeKind.Rect -> PrimaryAction.ShapeRect
+                        ShapeKind.Ellipse -> PrimaryAction.ShapeEllipse
+                    }
                     else -> PrimaryAction.Draw
                 }
                 override fun onPrepareStroke(eraserTip: Boolean) = vm.prepareStroke(eraserTip)
@@ -140,6 +156,9 @@ private fun CanvasHost(vm: CanvasViewModel, engine: Engine, onPreview: (FloatArr
                     if (vm.tool.value == Tool.Transform && vm.transformMode.value != TransformMode.Uniform) vm.transformBox.value else null
                 override fun onTransformCorner(corner: Int, x: Float, y: Float) = vm.transformCorner(corner, x, y)
                 override fun onLiquifyDab(x: Float, y: Float, dx: Float, dy: Float) = vm.liquifyDab(x, y, dx, dy)
+                override fun onFill(x: Float, y: Float) { vm.fillAt(x, y); viewRef?.requestRender() }
+                override fun onShapePreview(points: FloatArray?, closed: Boolean) = onShape(points?.let { it to closed })
+                override fun onShapeDone(points: FloatArray, closed: Boolean, uptime: Long) { vm.drawShape(points, closed, uptime); viewRef?.requestRender() }
             }).also { viewRef = it }
         },
     )
@@ -183,6 +202,23 @@ private fun SelectionPreview(points: FloatArray?) {
         }
         drawPath(path, Color.Black, style = Stroke(1.5.dp.toPx()))
         drawPath(path, Color.White, style = Stroke(1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 6.dp.toPx()))))
+    }
+}
+
+/** Line/rectangle/ellipse being dragged with the shape tool. */
+@Composable
+private fun ShapePreview(shape: Pair<FloatArray, Boolean>?) {
+    val (pts, closed) = shape ?: return
+    if (pts.size < 4) return
+    Canvas(Modifier.fillMaxSize()) {
+        val path = Path().apply {
+            moveTo(pts[0], pts[1])
+            var i = 2
+            while (i + 1 < pts.size) { lineTo(pts[i], pts[i + 1]); i += 2 }
+            if (closed) close()
+        }
+        drawPath(path, Color.Black.copy(alpha = 0.5f), style = Stroke(3.dp.toPx()))
+        drawPath(path, Dp.Accent, style = Stroke(1.5.dp.toPx()))
     }
 }
 
@@ -255,8 +291,10 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
             Column(
                 Modifier.statusBarsPadding().padding(top = 52.dp, start = 12.dp, end = 12.dp)
                     .widthIn(max = 360.dp).fillMaxWidth()
+                    .heightIn(max = 560.dp)
                     .clip(RoundedCornerShape(22.dp)).background(Dp.Surface)
                     .border(1.dp, Dp.Hairline, RoundedCornerShape(22.dp))
+                    .verticalScroll(rememberScrollState())
                     .padding(8.dp),
             ) {
                 ActionRow("Ajustar à tela") { vm.viewAction(ViewAction.Fit); panel = Panel.None }
@@ -266,7 +304,16 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                 ToggleRow("Predição do traço", state.prediction) { vm.setPrediction(it) }
                 val statsOn by vm.showStats.collectAsState()
                 ToggleRow("Mostrar desempenho", statsOn) { vm.setShowStats(it) }
+                val grid by vm.gridSpacing.collectAsState()
+                ToggleRow("Grade", grid > 0) { vm.setGrid(if (it) 200 else 0) }
+                if (grid > 0) PillSlider("Espaço da grade", (grid - 25f) / 975f, "$grid px", { vm.setGrid((25 + it * 975).roundToInt()) })
+                val hapticsOn by vm.haptics.collectAsState()
+                ToggleRow("Vibração ao tocar", hapticsOn) { vm.setHaptics(it) }
+                val right by vm.toolsOnRight.collectAsState()
+                ToggleRow("Ferramentas à direita (tablet)", right) { vm.setToolsOnRight(it) }
                 ActionRow("Tela cheia") { panel = Panel.None; onImmersiveChange(true) }
+                ActionRow("Exportar…") { panel = Panel.Export }
+                ActionRow("Voltar à galeria") { panel = Panel.None; vm.closeProject() }
             }
         }
 
@@ -285,6 +332,15 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                         "atraso ${st.latencyMs.roundToInt()} ms",
                     style = Dp.small.copy(color = Color(0xFFB8F5C8)),
                 )
+            }
+        }
+
+        val busy by vm.busy.collectAsState()
+        busy?.let {
+            Box(Modifier.fillMaxSize().background(Dp.Scrim), contentAlignment = Alignment.Center) {
+                Box(Modifier.clip(RoundedCornerShape(Dp.R.lg)).background(Dp.SurfaceRaised).padding(horizontal = 22.dp, vertical = 16.dp)) {
+                    BasicText(it, style = Dp.label)
+                }
             }
         }
 
@@ -308,7 +364,7 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
         BoxWithConstraints(Modifier.fillMaxSize()) {
             // Tablets and wide windows: tools on the left edge, panels docked on the right.
             val wide = maxWidth >= 600.dp
-            val showPanel = !immersive && panel in setOf(Panel.Brush, Panel.Color, Panel.Layers)
+            val showPanel = !immersive && panel in setOf(Panel.Brush, Panel.Color, Panel.Layers, Panel.Tools, Panel.Symmetry, Panel.Text, Panel.Export)
             val quick = !immersive && !picking && panel == Panel.None && (tool == Tool.Brush || tool == Tool.Eraser)
             val panelBox: @Composable (Modifier) -> Unit = { m ->
                 Box(
@@ -320,6 +376,10 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                         Panel.Brush -> BrushPanel(vm)
                         Panel.Color -> ColorPanel(vm) { vm.startPicking() }
                         Panel.Layers -> LayersPanel(vm) { importLauncher.launch("image/*") }
+                        Panel.Tools -> ToolsPanel(vm) { next -> panel = next }
+                        Panel.Symmetry -> SymmetryPanel(vm)
+                        Panel.Text -> TextPanel(vm) { panel = Panel.None }
+                        Panel.Export -> ExportPanel(vm) { panel = Panel.None }
                         else -> Unit
                     }
                 }
@@ -350,6 +410,8 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                 if (!immersive && tool == Tool.Select && panel == Panel.None && !picking) SelectionBar(vm)
                 if (!immersive && tool == Tool.Transform && state.transforming) TransformBar(vm)
                 if (!immersive && tool == Tool.Liquify && state.liquifying) LiquifyBar(vm)
+                if (!immersive && tool == Tool.Fill && panel == Panel.None) FillBar(vm)
+                if (!immersive && tool == Tool.Shape && panel == Panel.None) ShapeBar(vm)
                 if (!wide) {
                     AnimatedVisibility(quick, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
                         QuickAdjust(vm, Modifier.padding(bottom = 8.dp)) { panel = Panel.Brush }
@@ -360,8 +422,9 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                 }
             }
             if (wide) {
-                AnimatedVisibility(!immersive, Modifier.align(Alignment.CenterStart), enter = fadeIn() + slideInHorizontally { -it }, exit = fadeOut() + slideOutHorizontally { -it }) {
-                    Column(Modifier.padding(start = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                val right by vm.toolsOnRight.collectAsState()
+                AnimatedVisibility(!immersive, Modifier.align(if (right) Alignment.CenterEnd else Alignment.CenterStart), enter = fadeIn(), exit = fadeOut()) {
+                    Column(Modifier.padding(horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         toolbar(true)
                         if (quick) {
                             Spacer(Modifier.height(10.dp))
@@ -370,9 +433,9 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                     }
                 }
                 AnimatedVisibility(
-                    showPanel, Modifier.align(Alignment.TopEnd),
-                    enter = fadeIn() + slideInHorizontally { it / 3 }, exit = fadeOut() + slideOutHorizontally { it / 3 },
-                ) { panelBox(Modifier.statusBarsPadding().padding(top = 52.dp, end = 12.dp).width(380.dp)) }
+                    showPanel, Modifier.align(if (right) Alignment.TopStart else Alignment.TopEnd),
+                    enter = fadeIn() + slideInHorizontally { if (right) -it / 3 else it / 3 }, exit = fadeOut(),
+                ) { panelBox(Modifier.statusBarsPadding().padding(top = 52.dp, start = 12.dp, end = 12.dp).width(380.dp)) }
             }
         }
 
@@ -506,8 +569,17 @@ private fun Toolbar(
             if (tool == Tool.Eraser) setPanel(if (panel == Panel.Brush) Panel.None else Panel.Brush)
             else { vm.setTool(Tool.Eraser); if (panel != Panel.None) setPanel(Panel.Brush) }
         }, active = tool == Tool.Eraser)
-        ToolButton(Glyph.Select, { vm.setTool(Tool.Select); setPanel(Panel.None) }, active = tool == Tool.Select)
-        ToolButton(Glyph.Transform, { vm.setTool(Tool.Transform); setPanel(Panel.None) }, active = tool == Tool.Transform || tool == Tool.Liquify)
+        // One slot for every other tool: shows the one in use, opens the tool drawer.
+        val slot = when (tool) {
+            Tool.Select -> Glyph.Select
+            Tool.Transform -> Glyph.Transform
+            Tool.Liquify -> Glyph.Swirl
+            Tool.Fill -> Glyph.Fill
+            Tool.Shape -> Glyph.Shapes
+            else -> Glyph.Tools
+        }
+        ToolButton(slot, { setPanel(if (panel == Panel.Tools) Panel.None else Panel.Tools) },
+            active = panel == Panel.Tools || slot != Glyph.Tools)
         Divider(vertical)
         ToolButton(Glyph.Layers, { setPanel(if (panel == Panel.Layers) Panel.None else Panel.Layers) }, active = panel == Panel.Layers)
         ColorButton(color, active = panel == Panel.Color) { setPanel(if (panel == Panel.Color) Panel.None else Panel.Color) }
@@ -601,5 +673,150 @@ private fun TipPreview(vm: CanvasViewModel, modifier: Modifier) {
         drawCircle(Color.Black.copy(alpha = 0.35f), r + 3.dp.toPx(), center, style = Stroke(1.dp.toPx()))
         drawCircle(ink.copy(alpha = s.opacity), r, center)
         drawCircle(Color.White.copy(alpha = 0.9f), r, center, style = Stroke(1.5.dp.toPx()))
+    }
+}
+
+/** Drawer with every tool that isn't brush/eraser. */
+@Composable
+private fun ToolsPanel(vm: CanvasViewModel, open: (Panel) -> Unit) {
+    val tool by vm.tool.collectAsState()
+    val sym by vm.symmetryMode.collectAsState()
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        BasicText("Ferramentas", style = Dp.title)
+        val items = listOf(
+            Triple(Glyph.Select, "Seleção", Tool.Select), Triple(Glyph.Transform, "Transformar", Tool.Transform),
+            Triple(Glyph.Swirl, "Liquify", Tool.Liquify), Triple(Glyph.Fill, "Preencher", Tool.Fill),
+            Triple(Glyph.Shapes, "Formas", Tool.Shape),
+        )
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items.forEach { (g, label, t) ->
+                ToolTile(g, label, active = tool == t) { vm.setTool(t); open(Panel.None) }
+            }
+            ToolTile(Glyph.Text, "Texto", active = false) { open(Panel.Text) }
+            ToolTile(Glyph.Symmetry, if (sym == SymmetryMode.None) "Simetria" else "Simetria: ${sym.label}", active = sym != SymmetryMode.None) { open(Panel.Symmetry) }
+            ToolTile(Glyph.Picker, "Conta-gotas", active = false) { vm.startPicking(); open(Panel.None) }
+            ToolTile(Glyph.Export, "Exportar", active = false) { open(Panel.Export) }
+        }
+    }
+}
+
+@Composable
+private fun ToolTile(glyph: Glyph, label: String, active: Boolean, onClick: () -> Unit) {
+    Column(
+        Modifier.width(96.dp).pressable(pressedScale = 0.94f, onClick = onClick).clip(RoundedCornerShape(Dp.R.md))
+            .background(if (active) Dp.AccentSoft else Dp.Track).padding(vertical = 10.dp, horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        GlyphIcon(glyph, if (active) Dp.Accent else Dp.Text)
+        Spacer(Modifier.height(4.dp))
+        BasicText(label, style = Dp.small.copy(color = if (active) Dp.Accent else Dp.Text), maxLines = 1)
+    }
+}
+
+@Composable
+private fun FillBar(vm: CanvasViewModel) {
+    val tol by vm.fillTolerance.collectAsState()
+    val all by vm.fillAllLayers.collectAsState()
+    val gap by vm.fillGapClose.collectAsState()
+    Column(
+        Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(bottom = 10.dp).clip(RoundedCornerShape(20.dp)).background(Dp.Surface)
+            .border(1.dp, Dp.Hairline, RoundedCornerShape(20.dp)).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        BasicText("Toque numa área para preencher com a cor atual.", style = Dp.small, modifier = Modifier.padding(start = 4.dp))
+        PillSlider("Tolerância", tol, pct(tol), { vm.fillTolerance.value = it })
+        PillSlider("Fechar falhas", gap / 16f, if (gap == 0) "desligado" else "$gap px", { vm.fillGapClose.value = (it * 16).roundToInt() })
+        ToggleRow("Usar todas as camadas como referência", all) { vm.fillAllLayers.value = it }
+    }
+}
+
+@Composable
+private fun ShapeBar(vm: CanvasViewModel) {
+    val kind by vm.shapeKind.collectAsState()
+    Column(
+        Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(bottom = 10.dp).clip(RoundedCornerShape(20.dp)).background(Dp.Surface)
+            .border(1.dp, Dp.Hairline, RoundedCornerShape(20.dp)).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Segmented(ShapeKind.entries.map { it.label }, kind.ordinal, { vm.shapeKind.value = ShapeKind.entries[it] }, Modifier.fillMaxWidth())
+        BasicText("Arraste para desenhar; o traço usa o pincel e a cor atuais.", style = Dp.small, modifier = Modifier.padding(start = 4.dp))
+    }
+}
+
+@Composable
+private fun SymmetryPanel(vm: CanvasViewModel) {
+    val mode by vm.symmetryMode.collectAsState()
+    val count by vm.symmetryCount.collectAsState()
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        BasicText("Simetria", style = Dp.title)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SymmetryMode.entries.forEach { m -> Chip(m.label, selected = m == mode) { vm.setSymmetry(m) } }
+        }
+        if (mode == SymmetryMode.Radial || mode == SymmetryMode.Kaleidoscope)
+            PillSlider("Segmentos", (count - 2) / 22f, "$count", { vm.setSymmetry(mode, 2 + (it * 22).roundToInt()) })
+        BasicText("O eixo aparece em laranja; o centro é o meio da tela. Vale para pincel, borracha e formas.", style = Dp.small)
+    }
+}
+
+@Composable
+private fun TextPanel(vm: CanvasViewModel, onDone: () -> Unit) {
+    var text by remember { mutableStateOf("") }
+    var size by remember { mutableStateOf(120f) }
+    var font by remember { mutableStateOf(TextFont.Sans) }
+    var bold by remember { mutableStateOf(false) }
+    var align by remember { mutableStateOf(0) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        BasicText("Texto", style = Dp.title)
+        androidx.compose.foundation.text.BasicTextField(
+            value = text, onValueChange = { text = it.take(2000) },
+            textStyle = Dp.label, cursorBrush = androidx.compose.ui.graphics.SolidColor(Dp.Accent),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp).clip(RoundedCornerShape(Dp.R.sm)).background(Dp.Track).padding(12.dp),
+        )
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            TextFont.entries.forEach { f -> Chip(f.label, selected = f == font) { font = f } }
+        }
+        PillSlider("Tamanho", (size - 12f) / 588f, "${size.roundToInt()} px", { size = 12f + it * 588f })
+        Segmented(listOf("Esquerda", "Centro", "Direita"), align, { align = it }, Modifier.fillMaxWidth())
+        ToggleRow("Negrito", bold) { bold = it }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallButton("Cancelar", Modifier.weight(1f)) { onDone() }
+            SmallButton("Inserir", Modifier.weight(1f), enabled = text.isNotBlank(), accent = true) {
+                vm.insertText(text, size, font, bold, align); onDone()
+            }
+        }
+        BasicText("O texto entra como uma nova camada, na cor atual, já pronto para mover e girar.", style = Dp.small)
+    }
+}
+
+@Composable
+private fun ExportPanel(vm: CanvasViewModel, onDone: () -> Unit) {
+    var format by remember { mutableStateOf(ExportFormat.PNG) }
+    var transparent by remember { mutableStateOf(false) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+        if (uri != null) { vm.export(format, uri, transparent); onDone() }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        BasicText("Exportar", style = Dp.title)
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            ExportFormat.entries.forEach { f -> Chip(f.label, selected = f == format) { format = f } }
+        }
+        BasicText(
+            when (format) {
+                ExportFormat.PNG -> "Imagem sem perdas. Pode ter fundo transparente."
+                ExportFormat.JPEG -> "Imagem compacta para compartilhar (sempre com fundo)."
+                ExportFormat.WEBP -> "Sem perdas e menor que PNG. Pode ter fundo transparente."
+                ExportFormat.TIFF -> "Para impressão e edição; guarda a resolução (ppp)."
+                ExportFormat.PDF -> "Uma página no tamanho físico do desenho, conforme os ppp."
+                ExportFormat.PSD -> "Abre em editores profissionais com camadas, grupos, máscaras, modos e opacidade."
+                ExportFormat.DPIC -> "Cópia completa e editável do projeto, para backup ou outro aparelho."
+            },
+            style = Dp.small,
+        )
+        if (format == ExportFormat.PNG || format == ExportFormat.WEBP || format == ExportFormat.TIFF)
+            ToggleRow("Fundo transparente", transparent || format == ExportFormat.TIFF) { transparent = it }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallButton("Cancelar", Modifier.weight(1f)) { onDone() }
+            SmallButton("Escolher onde salvar", Modifier.weight(1.4f), accent = true) { launcher.launch(vm.exportFileName(format)) }
+        }
     }
 }

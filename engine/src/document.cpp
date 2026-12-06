@@ -537,6 +537,15 @@ std::vector<uint32_t> Document::thumbnail(uint32_t layerId, int maxSize, int* ou
     *outW = w;
     *outH = h;
     std::vector<uint32_t> out(size_t(w) * h, 0);
+    if (layerId == 0) {  // whole picture over the paper (gallery thumbnails)
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                const Color c = samplePixel(std::min(width_ - 1, int((x + 0.5f) / scale)), std::min(height_ - 1, int((y + 0.5f) / scale)));
+                auto c8 = [](float v) { return uint32_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+                out[size_t(y) * w + x] = (c8(c.a) << 24) | (c8(c.r) << 16) | (c8(c.g) << 8) | c8(c.b);
+            }
+        return out;
+    }
     if (!l) return out;
     const int gi = l->isGroup() ? layerIndex(layerId) : -1;
     const int gs = gi >= 0 ? subtreeStart(gi) : -1;

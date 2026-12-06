@@ -21,6 +21,7 @@ import com.drouin.pic.engine.LayerInfo
 import com.drouin.pic.engine.LiquifyMode
 import com.drouin.pic.engine.Rgb
 import com.drouin.pic.engine.SelectMode
+import com.drouin.pic.engine.SymmetryMode
 import com.drouin.pic.engine.ViewAction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,7 +38,17 @@ import org.json.JSONArray
 import java.io.File
 import kotlin.math.min
 
-enum class Tool { Brush, Eraser, Select, Transform, Liquify }
+enum class Tool { Brush, Eraser, Select, Transform, Liquify, Fill, Shape }
+
+enum class ShapeKind(val label: String) { Line("Linha"), Rect("Retângulo"), Ellipse("Elipse") }
+
+enum class TextFont(val label: String, val family: String) { Sans("Sem serifa", "sans-serif"), Serif("Serifa", "serif"), Mono("Mono", "monospace"), Condensed("Condensada", "sans-serif-condensed"), Hand("Cursiva", "cursive") }
+
+enum class ExportFormat(val label: String, val mime: String, val ext: String) {
+    PNG("PNG", "image/png", "png"), JPEG("JPEG", "image/jpeg", "jpg"), WEBP("WebP", "image/webp", "webp"),
+    TIFF("TIFF", "image/tiff", "tif"), PDF("PDF", "application/pdf", "pdf"), PSD("PSD (camadas)", "image/vnd.adobe.photoshop", "psd"),
+    DPIC("Projeto Drouin Pic", "application/octet-stream", "dpic"),
+}
 
 enum class TransformMode(val label: String) { Uniform("Mover e girar"), Free("Livre"), Distort("Distorcer") }
 
@@ -61,8 +72,13 @@ data class Hsv(val h: Float, val s: Float, val v: Float) {
  */
 class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
-    private val projectDir = File(app.filesDir, "projects").apply { mkdirs() }
-    private val projectFile = File(projectDir, "atual.dpic")
+    val store = ProjectStore(File(app.filesDir, "projects"))
+    private val _projects = MutableStateFlow(store.list())
+    val projects: StateFlow<List<ProjectMeta>> = _projects
+    private val _project = MutableStateFlow<ProjectMeta?>(null)
+    val project: StateFlow<ProjectMeta?> = _project
+    private val _busy = MutableStateFlow<String?>(null)   // long operation in progress (export, open...)
+    val busy: StateFlow<String?> = _busy
     private val prefs = app.getSharedPreferences("drouin_pic", Context.MODE_PRIVATE)
 
     private val _engine = MutableStateFlow<Engine?>(null)
@@ -106,6 +122,21 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     val selectShape = MutableStateFlow(SelectShape.Rect)
     val selectMode = MutableStateFlow(SelectMode.Replace)
     val transformMode = MutableStateFlow(TransformMode.Uniform)
+    // fill
+    val fillTolerance = MutableStateFlow(prefs.getFloat("fill_tol", 0.12f))
+    val fillAllLayers = MutableStateFlow(prefs.getBoolean("fill_all", true))
+    val fillGapClose = MutableStateFlow(prefs.getInt("fill_gap", 4))
+    // shapes
+    val shapeKind = MutableStateFlow(ShapeKind.Line)
+    // symmetry & grid
+    val symmetryMode = MutableStateFlow(SymmetryMode.None)
+    val symmetryCount = MutableStateFlow(6)
+    val gridSpacing = MutableStateFlow(prefs.getInt("grid", 0))
+    /** Tablet: put the tool column on the right edge instead of the left. */
+    val toolsOnRight = MutableStateFlow(prefs.getBoolean("tools_right", false))
+    val haptics = MutableStateFlow(prefs.getBoolean("haptics", true))
+    // palettes
+    val paletteIndex = MutableStateFlow(prefs.getInt("palette_idx", 0))
     val liquifyMode = MutableStateFlow(LiquifyMode.Push)
     val liquifySize = MutableStateFlow(140f)       // screen pixels
     val liquifyStrength = MutableStateFlow(0.6f)
@@ -142,14 +173,9 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     private var thumbJob: Job? = null
 
     init {
-        viewModelScope.launch {
-            val e = withContext(Dispatchers.IO) { openOrCreate() }
-            e.setPrediction(prefs.getBoolean("prediction", true))
-            _engine.value = e
-            refreshAll()
-            if (showStats.value) startStats()
-        }
+        com.drouin.pic.ui.Haptics.enabled = haptics.value
         renderLibraryPreviews()
+        if (showStats.value) startStats()
     }
 
     private fun bitmapOf(px: IntArray, w: Int, h: Int): ImageBitmap =
@@ -184,15 +210,160 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         toastJob = viewModelScope.launch { delay(1300); _toast.value = null }
     }
 
-    private fun openOrCreate(): Engine {
-        if (projectFile.exists()) {
-            Engine.load(projectFile.absolutePath)?.let { return it }
-            // Keep the unreadable file instead of overwriting it.
-            val keep = File(projectDir, "atual-ilegivel-${System.currentTimeMillis()}.dpic")
-            projectFile.renameTo(keep)
-            _message.value = "Não foi possível abrir o último desenho. O arquivo foi preservado e uma tela nova foi criada."
+    // ------------------------------------------------------------------ projects
+
+    fun refreshProjects() { _projects.value = store.list() }
+
+    fun openProject(p: ProjectMeta) {
+        if (_engine.value != null) return
+        viewModelScope.launch {
+            _busy.value = "Abrindo…"
+            val file = store.file(p.id)
+            val e = withContext(Dispatchers.IO) {
+                if (file.exists()) Engine.load(file.absolutePath) else Engine.create(p.width, p.height)
+            }
+            _busy.value = null
+            if (e == null) {
+                showMessage("Não foi possível abrir \"${p.name}\": o arquivo está danificado. Ele foi mantido sem alterações.")
+                return@launch
+            }
+            e.setPrediction(prefs.getBoolean("prediction", true))
+            e.setGrid(gridSpacing.value)
+            e.setSymmetry(symmetryMode.value, symmetryCount.value)
+            tool.value = Tool.Brush
+            _project.value = p
+            _engine.value = e
+            dirty = !file.exists()  // a brand-new canvas is saved right away
+            _saveStatus.value = if (dirty) SaveStatus.Pending else SaveStatus.Saved
+            refreshAll()
+            if (dirty) save()
         }
-        return Engine.create(DEFAULT_WIDTH, DEFAULT_HEIGHT)
+    }
+
+    fun createProject(name: String, width: Int, height: Int, dpi: Int) {
+        val p = store.create(name.trim().ifEmpty { "Sem título" }, width, height, dpi)
+        refreshProjects()
+        openProject(p)
+    }
+
+    /** Saves, writes the gallery thumbnail and goes back to the gallery. */
+    fun closeProject() {
+        val e = _engine.value ?: return
+        viewModelScope.launch(NonCancellable) {
+            commitSessions()
+            pendingSave?.cancel()
+            dirty = true
+            save()
+            _engine.value = null
+            _project.value = null
+            e.release()  // the canvas view releases its own reference when it detaches
+            refreshProjects()
+        }
+    }
+
+    private fun commitSessions() {
+        val e = _engine.value ?: return
+        if (_state.value.transforming) e.transformCommit()
+        if (_state.value.liquifying) e.liquifyCommit()
+    }
+
+    fun renameProject(id: String, name: String) { store.rename(id, name); refreshProjects() }
+    fun duplicateProject(id: String) { store.duplicate(id); refreshProjects() }
+    fun deleteProject(id: String) { store.delete(id); refreshProjects() }
+
+    /** Largest canvas offered on this device (tiles live in native memory; this keeps
+     *  history and layers comfortable on mid-range phones). */
+    val maxCanvasPixels: Long = run {
+        val am = app.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val mi = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+        val gb = mi.totalMem / (1024.0 * 1024 * 1024)
+        when { gb >= 7.5 -> 64_000_000L; gb >= 5.5 -> 40_000_000L; gb >= 3.5 -> 24_000_000L; else -> 12_000_000L }
+    }
+
+    fun importProject(uri: Uri) {
+        viewModelScope.launch {
+            _busy.value = "Importando…"
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val tmp = File(getApplication<Application>().cacheDir, "import.dpic")
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                        ?: error("não foi possível ler")
+                    val e = Engine.load(tmp.absolutePath) ?: error("não é um projeto Drouin Pic válido")
+                    val st = e.state()
+                    e.release()
+                    store.adopt(tmp, "Projeto importado", st.canvasWidth, st.canvasHeight).also { tmp.delete() }
+                }
+            }
+            _busy.value = null
+            result.onSuccess { refreshProjects(); showToast("Projeto importado") }
+                .onFailure { showMessage("Não foi possível importar: ${it.message}") }
+        }
+    }
+
+    // ------------------------------------------------------------------ export
+
+    fun export(format: ExportFormat, uri: Uri, transparent: Boolean) {
+        val e = _engine.value ?: return
+        val p = _project.value ?: return
+        viewModelScope.launch {
+            _busy.value = "Exportando ${format.label}…"
+            e.retain()
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val cr = getApplication<Application>().contentResolver
+                    val cache = getApplication<Application>().cacheDir
+                    when (format) {
+                        ExportFormat.PSD, ExportFormat.TIFF -> {
+                            val tmp = File(cache, "export.${format.ext}")
+                            val ok = if (format == ExportFormat.PSD) e.exportPsd(tmp.absolutePath, p.dpi.toFloat()) else e.exportTiff(tmp.absolutePath, p.dpi.toFloat())
+                            if (!ok) error("falha ao gerar o arquivo")
+                            cr.openOutputStream(uri)?.use { out -> tmp.inputStream().use { it.copyTo(out) } } ?: error("destino indisponível")
+                            tmp.delete()
+                        }
+                        ExportFormat.DPIC -> {
+                            val tmp = File(cache, "export.dpic")
+                            if (!e.save(tmp.absolutePath)) error("falha ao salvar")
+                            cr.openOutputStream(uri)?.use { out -> tmp.inputStream().use { it.copyTo(out) } } ?: error("destino indisponível")
+                            tmp.delete()
+                        }
+                        else -> {
+                            val paper = !transparent || format == ExportFormat.JPEG || format == ExportFormat.PDF
+                            val (w, h, px) = e.flatten(paper) ?: error("memória insuficiente para exportar esta tela")
+                            val bmp = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+                            cr.openOutputStream(uri)?.use { out ->
+                                when (format) {
+                                    ExportFormat.PNG -> bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                                    ExportFormat.JPEG -> bmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                                    ExportFormat.WEBP -> bmp.compress(
+                                        if (android.os.Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSLESS else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP,
+                                        100, out)
+                                    else -> {  // PDF: one page at the document's physical size
+                                        val doc = android.graphics.pdf.PdfDocument()
+                                        val pw = (w * 72f / p.dpi).toInt().coerceAtLeast(1)
+                                        val ph = (h * 72f / p.dpi).toInt().coerceAtLeast(1)
+                                        val page = doc.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(pw, ph, 1).create())
+                                        page.canvas.drawBitmap(bmp, null, android.graphics.Rect(0, 0, pw, ph), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+                                        doc.finishPage(page)
+                                        doc.writeTo(out)
+                                        doc.close()
+                                    }
+                                }
+                            } ?: error("destino indisponível")
+                            bmp.recycle()
+                        }
+                    }
+                }
+            }
+            e.release()
+            _busy.value = null
+            result.onSuccess { showToast("Exportado: ${format.label}") }
+                .onFailure { showMessage("Não foi possível exportar: ${it.message}") }
+        }
+    }
+
+    fun exportFileName(format: ExportFormat): String {
+        val base = (_project.value?.name ?: "desenho").replace(Regex("[^\\p{L}\\p{N} _-]"), "").trim().ifEmpty { "desenho" }
+        return "$base.${format.ext}"
     }
 
     fun showMessage(text: String) { _message.value = text }
@@ -285,6 +456,157 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         val c = color.value.rgb
         e.setBrush(settings, c, useEraser)
         if (!useEraser) rememberColor(c.toArgb())
+    }
+
+    // ------------------------------------------------------------------ fill, shapes, text
+
+    fun fillAt(x: Float, y: Float) {
+        val e = _engine.value ?: return
+        prefs.edit().putFloat("fill_tol", fillTolerance.value).putBoolean("fill_all", fillAllLayers.value).putInt("fill_gap", fillGapClose.value).apply()
+        viewModelScope.launch {
+            _busy.value = "Preenchendo…"
+            val ok = withContext(Dispatchers.Default) {
+                e.fill(x, y, color.value.rgb.toArgb(), fillTolerance.value, fillAllLayers.value, fillGapClose.value, 1)
+            }
+            _busy.value = null
+            if (ok) { rememberColor(color.value.rgb.toArgb()); afterEdit() }
+            else showToast(if (_state.value.activeIsGroup) "Escolha uma camada (não um grupo)" else "Nada a preencher aqui")
+        }
+    }
+
+    /** Strokes a line/rectangle/ellipse with the current brush (screen points). */
+    fun drawShape(points: FloatArray, closed: Boolean, uptime: Long) {
+        val e = _engine.value ?: return
+        if (points.size < 4) return
+        prepareStroke(false)
+        // Densify so the sampler sees a steady pen, at a calm speed (~1.2 px/ms).
+        val dense = ArrayList<Float>()
+        val n = points.size / 2
+        val segs = if (closed) n else n - 1
+        for (k in 0 until segs) {
+            val x0 = points[k * 2]; val y0 = points[k * 2 + 1]
+            val x1 = points[((k + 1) % n) * 2]; val y1 = points[((k + 1) % n) * 2 + 1]
+            val len = kotlin.math.hypot(x1 - x0, y1 - y0)
+            val steps = maxOf(1, (len / 4f).toInt())
+            for (i in 0 until steps) { val t = i.toFloat() / steps; dense.add(x0 + (x1 - x0) * t); dense.add(y0 + (y1 - y0) * t) }
+        }
+        val lastIdx = if (closed) 0 else n - 1
+        dense.add(points[lastIdx * 2]); dense.add(points[lastIdx * 2 + 1])
+        e.strokeBegin(uptime)
+        val buf = FloatArray(6 * 64)
+        var count = 0
+        var t = 0f
+        var px = dense[0]; var py = dense[1]
+        var i = 0
+        while (i < dense.size) {
+            val x = dense[i]; val y = dense[i + 1]
+            t += kotlin.math.hypot(x - px, y - py) / 1.2f
+            px = x; py = y
+            val o = count * 6
+            buf[o] = x; buf[o + 1] = y; buf[o + 2] = 1f; buf[o + 3] = 0f; buf[o + 4] = 0f; buf[o + 5] = t
+            count++
+            if (count == 64) { e.strokeAdd(buf, count); count = 0 }
+            i += 2
+        }
+        if (count > 0) e.strokeAdd(buf, count)
+        e.strokeEnd()
+        documentChanged()
+        _frame.value++
+    }
+
+    /** Renders text with the platform's typography and adds it as a new layer, then
+     *  switches to Transform so it can be placed. */
+    fun insertText(text: String, sizePx: Float, font: TextFont, bold: Boolean, align: Int) {
+        val e = _engine.value ?: return
+        val st = _state.value
+        if (text.isBlank()) return
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                runCatching {
+                    val paint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        this.color = this@CanvasViewModel.color.value.rgb.toArgb()
+                        textSize = sizePx
+                        typeface = android.graphics.Typeface.create(font.family, if (bold) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
+                    }
+                    val maxW = (st.canvasWidth * 0.9f).toInt().coerceAtLeast(16)
+                    val alignment = when (align) { 1 -> android.text.Layout.Alignment.ALIGN_CENTER; 2 -> android.text.Layout.Alignment.ALIGN_OPPOSITE; else -> android.text.Layout.Alignment.ALIGN_NORMAL }
+                    val measured = text.lines().maxOf { paint.measureText(it) }.toInt() + 4
+                    val layout = android.text.StaticLayout.Builder.obtain(text, 0, text.length, paint, minOf(maxW, measured).coerceAtLeast(8))
+                        .setAlignment(alignment).build()
+                    val w = layout.width.coerceAtLeast(1); val h = layout.height.coerceAtLeast(1)
+                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    layout.draw(android.graphics.Canvas(bmp))
+                    val px = IntArray(w * h)
+                    bmp.getPixels(px, 0, w, 0, 0, w, h)
+                    bmp.recycle()
+                    e.importImage(px, w, h, (st.canvasWidth - w) / 2, (st.canvasHeight - h) / 2, text.lines().first().take(24))
+                }
+            }
+            result.onSuccess { id ->
+                if (id == 0) showMessage("Limite de camadas atingido.")
+                else { afterEdit(); setTool(Tool.Transform) }
+            }.onFailure { showMessage("Não foi possível criar o texto (${it.message}).") }
+        }
+    }
+
+    fun setSymmetry(mode: SymmetryMode, count: Int = symmetryCount.value) {
+        symmetryMode.value = mode
+        symmetryCount.value = count
+        _engine.value?.setSymmetry(mode, count)
+        _frame.value++
+    }
+
+    fun setGrid(spacing: Int) {
+        gridSpacing.value = spacing
+        prefs.edit().putInt("grid", spacing).apply()
+        _engine.value?.setGrid(spacing)
+        _frame.value++
+    }
+
+    fun setToolsOnRight(v: Boolean) { toolsOnRight.value = v; prefs.edit().putBoolean("tools_right", v).apply() }
+    fun setHaptics(v: Boolean) { haptics.value = v; prefs.edit().putBoolean("haptics", v).apply(); com.drouin.pic.ui.Haptics.enabled = v }
+
+    // ------------------------------------------------------------------ palettes & brush files
+
+    /** Built-in palettes (original colour sets) followed by the user's own palette. */
+    val builtInPalettes: List<Pair<String, List<Int>>> = listOf(
+        "Essencial" to DEFAULT_PALETTE,
+        "Peles" to listOf(0xFFFBE3D3, 0xFFF3C9A9, 0xFFE8B08A, 0xFFD69872, 0xFFC17F5B, 0xFFA66A48, 0xFF8A5539, 0xFF6B402B, 0xFF4E2E20, 0xFF35201A, 0xFFE9B9A6, 0xFFB98473).map { it.toInt() },
+        "Paisagem" to listOf(0xFF1E3D59, 0xFF3F6E8C, 0xFF8FB8CF, 0xFFDDEAF0, 0xFF2E5932, 0xFF5E8C4A, 0xFFA3BF6B, 0xFFE9DCA6, 0xFFB98A57, 0xFF7A5634, 0xFF4A3524, 0xFFF2A65A).map { it.toInt() },
+        "Pastel" to listOf(0xFFF7C5CC, 0xFFF9DCC4, 0xFFFDF1C4, 0xFFD5F0C9, 0xFFC4E7F2, 0xFFCDD3F7, 0xFFE6CCF2, 0xFFF2E8DF, 0xFFBFD8D2, 0xFFE8D5B9, 0xFFD9C2E0, 0xFFC9E4DE).map { it.toInt() },
+        "Neon" to listOf(0xFFFF2E63, 0xFFFF9F1C, 0xFFFFE600, 0xFF39FF14, 0xFF00F5D4, 0xFF00BBF9, 0xFF7B2FF7, 0xFFF15BB5, 0xFF0B0C10, 0xFF1F2833, 0xFFFFFFFF, 0xFFC5C6C7).map { it.toInt() },
+        "Tons de cinza" to (0..11).map { i -> val v = (i * 255 / 11); (0xFF shl 24) or (v shl 16) or (v shl 8) or v },
+    )
+
+    fun selectPalette(i: Int) { paletteIndex.value = i; prefs.edit().putInt("palette_idx", i).apply() }
+
+    fun exportBrush(uri: Uri) {
+        val settings = currentSettings()
+        val name = library.find(currentPresetId())?.name ?: "Pincel"
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val json = org.json.JSONObject().put("format", "drouin-brush").put("version", 1).put("name", name).put("settings", settings.toJson())
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { it.write(json.toString(2).toByteArray()) } ?: error("x")
+                }.isSuccess
+            }
+            if (ok) showToast("Pincel exportado") else showMessage("Não foi possível exportar o pincel.")
+        }
+    }
+
+    fun importBrush(uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val text = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() } ?: error("não foi possível ler")
+                    val o = org.json.JSONObject(text)
+                    if (o.optString("format") != "drouin-brush") error("não é um pincel do Drouin Pic")
+                    library.addCustom(o.optString("name", "Pincel importado").take(40), BrushSettings.fromJson(o.getJSONObject("settings")))
+                }
+            }
+            result.onSuccess { applyPreset(it); _libraryVersion.value++; renderLibraryPreviews(); showToast("Pincel importado: ${it.name}") }
+                .onFailure { showMessage("Não foi possível importar o pincel: ${it.message}") }
+        }
     }
 
     // ------------------------------------------------------------------ colour
@@ -607,13 +929,29 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun save() {
         val e = _engine.value ?: return
+        val p = _project.value ?: return
         saveMutex.withLock {
             if (!dirty) return
             dirty = false
             _saveStatus.value = SaveStatus.Saving
             e.retain()  // the engine must outlive this save even if the screen closes
             val ok = try {
-                withContext(Dispatchers.IO) { e.save(projectFile.absolutePath) }
+                withContext(Dispatchers.IO) {
+                    val saved = e.save(store.file(p.id).absolutePath)
+                    if (saved) {
+                        store.touch(p.id)
+                        // Gallery thumbnail: the composite, small.
+                        runCatching {
+                            val (w, h, px) = e.thumbnail(0, 360)
+                            val bmp = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+                            val tmp = File(store.dir, "${p.id}.png.tmp")
+                            tmp.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 90, it) }
+                            tmp.renameTo(store.thumb(p.id))
+                            bmp.recycle()
+                        }
+                    }
+                    saved
+                }
             } finally {
                 e.release()
             }
@@ -632,7 +970,6 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
-        // First stages: one canvas size. New-canvas presets and a gallery come next.
         const val PREVIEW_W = 240
         const val LIVE_W = 256
         const val PREVIEW_H = 72

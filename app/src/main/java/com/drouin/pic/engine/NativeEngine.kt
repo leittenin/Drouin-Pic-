@@ -57,7 +57,15 @@ internal object NativeEngine {
     external fun nativeTransformCorner(handle: Long, corner: Int, x: Float, y: Float, mode: Int)
     external fun nativeBrushPreview(params: FloatArray, w: Int, h: Int, ink: Int, under: Int): IntArray
     external fun nativeHistoryLabels(handle: Long): ByteArray
+    external fun nativeSetSymmetry(handle: Long, mode: Int, count: Int)
+    external fun nativeSetGrid(handle: Long, spacing: Int)
+    external fun nativeFill(handle: Long, x: Float, y: Float, argb: Int, tolerance: Float, allLayers: Boolean, gapClose: Int, expand: Int): Boolean
+    external fun nativeFlatten(handle: Long, withPaper: Boolean): IntArray?
+    external fun nativeExport(handle: Long, format: Int, path: String, dpi: Float): Boolean
+    external fun nativeSetBrushColorJitter(handle: Long, hue: Float, sat: Float, value: Float, perStroke: Boolean)
 }
+
+enum class SymmetryMode(val label: String) { None("Desligada"), Vertical("Vertical"), Horizontal("Horizontal"), Quadrant("Quatro"), Radial("Radial"), Kaleidoscope("Caleidoscópio") }
 
 /** Sample strokes painted by the real engine, used as brush icons. Thread-safe. */
 object BrushPreviews {
@@ -171,7 +179,20 @@ class Engine private constructor(private val handle: Long) {
             handle, b.grain, b.grainScale, b.scatter, b.sizeJitter, b.opacityJitter, b.angleJitter, b.dabsPerStep,
         )
         NativeEngine.nativeSetBrushWet(handle, if (eraser) 0f else b.wetMix, b.paintLoad, b.smudge && !eraser, b.bristles, b.angleFollowsStroke)
+        NativeEngine.nativeSetBrushColorJitter(handle, if (eraser) 0f else b.hueJitter, if (eraser) 0f else b.satJitter, if (eraser) 0f else b.valJitter, b.colorJitterPerStroke)
     }
+
+    fun setSymmetry(mode: SymmetryMode, count: Int) = NativeEngine.nativeSetSymmetry(handle, mode.ordinal, count)
+    fun setGrid(spacing: Int) = NativeEngine.nativeSetGrid(handle, spacing)
+    fun fill(x: Float, y: Float, argb: Int, tolerance: Float, allLayers: Boolean, gapClose: Int, expand: Int) =
+        NativeEngine.nativeFill(handle, x, y, argb, tolerance, allLayers, gapClose, expand)
+    /** Returns (width, height, straight ARGB pixels) or null if memory ran out. */
+    fun flatten(withPaper: Boolean): Triple<Int, Int, IntArray>? {
+        val v = NativeEngine.nativeFlatten(handle, withPaper) ?: return null
+        return Triple(v[0], v[1], v.copyOfRange(2, v.size))
+    }
+    fun exportPsd(path: String, dpi: Float) = NativeEngine.nativeExport(handle, 0, path, dpi)
+    fun exportTiff(path: String, dpi: Float) = NativeEngine.nativeExport(handle, 1, path, dpi)
 
     fun strokeBegin(startUptimeMs: Long) = NativeEngine.nativeStrokeBegin(handle, startUptimeMs)
     fun strokeAdd(samples: FloatArray, count: Int) = NativeEngine.nativeStrokeAdd(handle, samples, count)

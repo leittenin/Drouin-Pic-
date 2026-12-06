@@ -175,8 +175,10 @@ const char* kLineFs = R"(#version 300 es
 precision mediump float;
 in float vLen;
 uniform float uTime;
+uniform vec4 uSolid;
 out vec4 fragColor;
 void main() {
+    if (uSolid.a > 0.0) { fragColor = uSolid; return; }  // guides and grid
     float d = mod(vLen - uTime * 0.03, 10.0);
     fragColor = d < 5.0 ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(1.0, 1.0, 1.0, 1.0);
 })";
@@ -300,6 +302,7 @@ void GlRenderer::onContextCreated(Document& doc) {
     uLineMatrix_ = glGetUniformLocation(lineProgram_, "uMatrix");
     uLineZoom_ = glGetUniformLocation(lineProgram_, "uZoom");
     uLineTime_ = glGetUniformLocation(lineProgram_, "uTime");
+    uLineSolid_ = glGetUniformLocation(lineProgram_, "uSolid");
 
     const float quad[] = {0, 0, 1, 0, 0, 1, 1, 1};
     glGenVertexArrays(1, &vao_);
@@ -321,6 +324,16 @@ void GlRenderer::onContextCreated(Document& doc) {
     glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 3 * sizeof(float), reinterpret_cast<void*>(2 * sizeof(float)));
     glBindVertexArray(0);
     lineVertexCount_ = 0;
+
+    glGenVertexArrays(1, &guideVao_);
+    glGenBuffers(1, &guideVbo_);
+    glBindVertexArray(guideVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, guideVbo_);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 3 * sizeof(float), reinterpret_cast<void*>(2 * sizeof(float)));
+    glBindVertexArray(0);
 
     glGenSamplers(1, &samplerSmooth_);
     glSamplerParameteri(samplerSmooth_, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
@@ -653,6 +666,52 @@ void GlRenderer::rebuildOutline(const Document& doc) {
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(v.size() * sizeof(float)), v.empty() ? nullptr : v.data(), GL_DYNAMIC_DRAW);
 }
 
+// Grid and symmetry axes, drawn over the artwork (not part of the image).
+void GlRenderer::drawGuides(const Document& doc, const float m[9], float zoom) {
+    const float W = float(doc.width()), H = float(doc.height());
+    std::vector<float> grid, axes;
+    auto seg = [](std::vector<float>& v, float x0, float y0, float x1, float y1) {
+        v.insert(v.end(), {x0, y0, 0, x1, y1, 0});
+    };
+    if (gridSpacing_ > 0 && gridSpacing_ * zoom >= 6.0f) {  // hide when lines would be too dense
+        for (float x = float(gridSpacing_); x < W; x += float(gridSpacing_)) seg(grid, x, 0, x, H);
+        for (float y = float(gridSpacing_); y < H; y += float(gridSpacing_)) seg(grid, 0, y, W, y);
+    }
+    const Symmetry& s = doc.symmetry();
+    const float pi = 3.14159265358979f;
+    switch (s.mode) {
+        case SymmetryMode::Vertical: seg(axes, s.cx, 0, s.cx, H); break;
+        case SymmetryMode::Horizontal: seg(axes, 0, s.cy, W, s.cy); break;
+        case SymmetryMode::Quadrant: seg(axes, s.cx, 0, s.cx, H); seg(axes, 0, s.cy, W, s.cy); break;
+        case SymmetryMode::Radial:
+        case SymmetryMode::Kaleidoscope: {
+            const int n = std::clamp(s.count, 2, 32);
+            const float len = std::hypot(W, H);
+            for (int k = 0; k < n; ++k) {
+                const float a = 2 * pi * k / n;
+                seg(axes, s.cx, s.cy, s.cx + std::cos(a) * len, s.cy + std::sin(a) * len);
+            }
+            break;
+        }
+        default: break;
+    }
+    if (grid.empty() && axes.empty()) return;
+    glUseProgram(lineProgram_);
+    glUniformMatrix3fv(uLineMatrix_, 1, GL_FALSE, m);
+    glUniform1f(uLineZoom_, zoom);
+    glBindVertexArray(guideVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, guideVbo_);
+    auto drawSet = [&](const std::vector<float>& v, float r, float g, float b, float a) {
+        if (v.empty()) return;
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(v.size() * sizeof(float)), v.data(), GL_STREAM_DRAW);
+        glUniform4f(uLineSolid_, r * a, g * a, b * a, a);  // premultiplied
+        glDrawArrays(GL_LINES, 0, GLsizei(v.size() / 3));
+    };
+    drawSet(grid, 0.45f, 0.62f, 1.0f, 0.28f);
+    drawSet(axes, 1.0f, 0.42f, 0.24f, 0.85f);
+    glUniform4f(uLineSolid_, 0, 0, 0, 0);
+}
+
 int GlRenderer::draw(Document& doc, const ViewTransform& view, double timeMs) {
     // Below 100% the GPU samples mip levels, so they must be fresh; above, they can
     // wait until the stroke is over.
@@ -726,9 +785,12 @@ int GlRenderer::draw(Document& doc, const ViewTransform& view, double timeMs) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
     }
 
+    drawGuides(doc, c.m, view.zoom());
+
     // Selection outline (follows the transform while transforming).
     if (lineVertexCount_ > 0) {
         glUseProgram(lineProgram_);
+        glUniform4f(uLineSolid_, 0, 0, 0, 0);
         glUniformMatrix3fv(uLineMatrix_, 1, GL_FALSE, doc.transformActive() ? c.fm : c.m);
         glUniform1f(uLineZoom_, view.zoom());
         glUniform1f(uLineTime_, float(std::fmod(timeMs, 100000.0)));
