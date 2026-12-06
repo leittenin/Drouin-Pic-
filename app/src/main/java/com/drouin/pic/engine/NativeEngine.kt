@@ -17,17 +17,21 @@ internal object NativeEngine {
     external fun nativeSetBrush(
         handle: Long, size: Float, opacity: Float, flow: Float, hardness: Float, spacing: Float,
         stabilization: Float, pressureSize: Float, pressureOpacity: Float,
+        angle: Float, roundness: Float, tiltRoundness: Float, velocitySize: Float,
         r: Float, g: Float, b: Float, erase: Boolean,
     )
-    external fun nativeStrokeBegin(handle: Long)
+    external fun nativeStrokeBegin(handle: Long, startUptimeMs: Long)
     external fun nativeStrokeAdd(handle: Long, samples: FloatArray, count: Int)
     external fun nativeStrokeEnd(handle: Long)
     external fun nativeStrokeCancel(handle: Long)
     external fun nativeUndo(handle: Long): Boolean
     external fun nativeRedo(handle: Long): Boolean
     external fun nativeState(handle: Long): FloatArray
+    external fun nativeStats(handle: Long): FloatArray
     external fun nativeGesture(handle: Long, fromX: Float, fromY: Float, toX: Float, toY: Float, scale: Float, dRot: Float)
-    external fun nativeFitView(handle: Long)
+    external fun nativeEndGesture(handle: Long)
+    external fun nativeViewAction(handle: Long, action: Int)
+    external fun nativeSetPrediction(handle: Long, on: Boolean)
     external fun nativeSave(handle: Long, path: String): Boolean
 }
 
@@ -38,7 +42,19 @@ data class EngineState(
     val rotationRad: Float = 0f,
     val canvasWidth: Int = 0,
     val canvasHeight: Int = 0,
+    val mirrored: Boolean = false,
+    val prediction: Boolean = true,
 )
+
+data class EngineStats(
+    val fps: Float = 0f,
+    val frameMs: Float = 0f,
+    val paintMs: Float = 0f,
+    val uploadsPerFrame: Float = 0f,
+    val latencyMs: Float = 0f,
+)
+
+enum class ViewAction(val code: Int) { Fit(0), Zoom100(1), ResetRotation(2), MirrorOn(3), MirrorOff(4) }
 
 /**
  * Owns one native engine context (document + view + GPU renderer).
@@ -63,10 +79,11 @@ class Engine private constructor(private val handle: Long) {
 
     fun setBrush(b: BrushSettings, eraser: Boolean) = NativeEngine.nativeSetBrush(
         handle, b.size, b.opacity, b.flow, b.hardness, b.spacing, b.stabilization,
-        b.pressureSize, b.pressureOpacity, b.color.r, b.color.g, b.color.b, eraser,
+        b.pressureSize, b.pressureOpacity, b.angle, b.roundness, b.tiltRoundness, b.velocitySize,
+        b.color.r, b.color.g, b.color.b, eraser,
     )
 
-    fun strokeBegin() = NativeEngine.nativeStrokeBegin(handle)
+    fun strokeBegin(startUptimeMs: Long) = NativeEngine.nativeStrokeBegin(handle, startUptimeMs)
     fun strokeAdd(samples: FloatArray, count: Int) = NativeEngine.nativeStrokeAdd(handle, samples, count)
     fun strokeEnd() = NativeEngine.nativeStrokeEnd(handle)
     fun strokeCancel() = NativeEngine.nativeStrokeCancel(handle)
@@ -74,12 +91,19 @@ class Engine private constructor(private val handle: Long) {
     fun redo() = NativeEngine.nativeRedo(handle)
     fun gesture(fromX: Float, fromY: Float, toX: Float, toY: Float, scale: Float, dRot: Float) =
         NativeEngine.nativeGesture(handle, fromX, fromY, toX, toY, scale, dRot)
-    fun fitView() = NativeEngine.nativeFitView(handle)
+    fun endGesture() = NativeEngine.nativeEndGesture(handle)
+    fun viewAction(a: ViewAction) = NativeEngine.nativeViewAction(handle, a.code)
+    fun setPrediction(on: Boolean) = NativeEngine.nativeSetPrediction(handle, on)
     fun save(path: String) = NativeEngine.nativeSave(handle, path)
 
     fun state(): EngineState {
         val v = NativeEngine.nativeState(handle)
-        return EngineState(v[0] > 0.5f, v[1] > 0.5f, v[2], v[3], v[4].toInt(), v[5].toInt())
+        return EngineState(v[0] > 0.5f, v[1] > 0.5f, v[2], v[3], v[4].toInt(), v[5].toInt(), v[6] > 0.5f, v[7] > 0.5f)
+    }
+
+    fun stats(): EngineStats {
+        val v = NativeEngine.nativeStats(handle)
+        return EngineStats(v[0], v[1], v[2], v[3], v[4])
     }
 
     companion object {

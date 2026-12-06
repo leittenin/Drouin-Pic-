@@ -2,7 +2,24 @@
 
 Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
-## Etapa atual: Fase 2 — Fundação (primeira entrega)
+## Etapa 2 — Motor gráfico (segunda entrega)
+
+### Implementado e testado no motor
+- Pincel oval com ângulo e redondeza; contorno do carimbo calculado sem raiz quadrada (tabela)
+- Inclinação da caneta achata e gira o pincel (como lápis deitado)
+- Velocidade afina ou engrossa o traço (como nanquim)
+- Pontilhado ordenado em coberturas parciais: sem faixas em traços suaves/transparentes
+- Retângulos alterados por bloco: só a área tocada é reenviada à GPU
+- Predição do traço numa camada temporária: nunca entra no histórico nem no arquivo
+- Visualização espelhada, rotação com ímã em 0/90/180/270°, zoom 100%, zerar rotação
+
+### Implementado, depende de teste no aparelho
+- Pintura na thread de desenho, logo antes de cada quadro (a interface só registra a entrada)
+- Envio parcial de texturas e mipmaps adiados para o fim do traço quando o zoom ≥ 100%
+- Predição removida automaticamente se a caneta para
+- Menu de visualização (toque no indicador de zoom) e painel de desempenho: fps, tempo de quadro, tempo de pintura, envios por quadro e atraso entrada→quadro
+
+## Etapa 1 — Fundação (primeira entrega)
 
 ### Implementado e testado no motor (testes automáticos)
 - Tela em blocos esparsos de 256×256, RGBA 8 bits pré-multiplicado
@@ -25,7 +42,6 @@ Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 - Interface: barra flutuante, painel do pincel/borracha, painel de cor (matiz, saturação, brilho, HEX, RGB), indicador de zoom (toque = ajustar à tela), estado de salvamento, modo tela cheia
 
 ### Parcial
-- Inclinação: lida e repassada ao motor, ainda não altera o pincel
 - Uma única camada visível na interface (o motor já tem pilha de camadas)
 - Tamanho de tela fixo em 3000×3000 px
 
@@ -36,7 +52,8 @@ Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 - Seleção, transformação, liquify, simetria, réguas, texto, formas
 - Sistema de cores completo (roda, paletas, histórico, harmonias)
 - Exportação PNG/JPEG/WebP/TIFF/PDF/PSD
-- Renderização de baixa latência (buffer frontal) e Vulkan
+- Renderização em buffer frontal (latência abaixo de um quadro) e Vulkan
+- Pincéis com textura e mistura de cores na GPU
 - Layout específico para tablet
 
 ## Critérios para fechar a Fundação

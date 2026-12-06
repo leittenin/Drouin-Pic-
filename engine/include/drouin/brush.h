@@ -25,6 +25,11 @@ struct BrushParams {
     float minSizeFraction = 0.08f; // size at zero pressure, as a fraction of size
     float pressureGamma = 1.0f;    // pressure response curve (<1 softer, >1 firmer)
     float stabilization = 0.25f;   // 0 = raw input, 1 = heavy smoothing
+    float angle = 0.0f;            // dab rotation in degrees (canvas space)
+    float roundness = 1.0f;        // 1 = circle, smaller = flatter ellipse (min 0.05)
+    float tiltRoundness = 0.0f;    // how much pen tilt flattens the dab (0..1)
+    bool tiltFollowsAzimuth = true;// with tilt, the dab turns to where the pen points
+    float velocitySize = 0.0f;     // -1..1: >0 faster strokes get thinner, <0 thicker
     Color color{0.08f, 0.08f, 0.1f, 1.0f};
     BlendTool tool = BlendTool::Paint;
 };

@@ -6,6 +6,9 @@ import androidx.lifecycle.viewModelScope
 import com.drouin.pic.engine.BrushSettings
 import com.drouin.pic.engine.Engine
 import com.drouin.pic.engine.EngineState
+import com.drouin.pic.engine.EngineStats
+import com.drouin.pic.engine.ViewAction
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -52,6 +55,14 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     private val _frame = MutableStateFlow(0)
     val frame: StateFlow<Int> = _frame
 
+    private val prefs = app.getSharedPreferences("drouin_pic", android.content.Context.MODE_PRIVATE)
+
+    /** Performance overlay (fps, paint time, latency) for testing on real devices. */
+    val showStats = MutableStateFlow(prefs.getBoolean("show_stats", false))
+    private val _stats = MutableStateFlow(EngineStats())
+    val stats: StateFlow<EngineStats> = _stats
+    private var statsJob: Job? = null
+
     private val _saveStatus = MutableStateFlow(SaveStatus.Saved)
     val saveStatus: StateFlow<SaveStatus> = _saveStatus
 
@@ -62,8 +73,10 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch {
             val e = withContext(Dispatchers.IO) { openOrCreate() }
+            e.setPrediction(prefs.getBoolean("prediction", true))
             _engine.value = e
             refreshState()
+            if (showStats.value) startStats()
         }
     }
 
@@ -97,7 +110,31 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     fun undo() { _engine.value?.let { if (it.undo()) { _frame.value++; documentChanged() } } }
     fun redo() { _engine.value?.let { if (it.redo()) { _frame.value++; documentChanged() } } }
-    fun fitView() { _engine.value?.fitView(); _frame.value++; refreshState() }
+    fun viewAction(a: ViewAction) { _engine.value?.viewAction(a); _frame.value++; refreshState() }
+
+    fun toggleMirror() = viewAction(if (_state.value.mirrored) ViewAction.MirrorOff else ViewAction.MirrorOn)
+
+    fun setPrediction(on: Boolean) {
+        _engine.value?.setPrediction(on)
+        prefs.edit().putBoolean("prediction", on).apply()
+        refreshState()
+    }
+
+    fun setShowStats(on: Boolean) {
+        showStats.value = on
+        prefs.edit().putBoolean("show_stats", on).apply()
+        if (on) startStats() else { statsJob?.cancel(); statsJob = null }
+    }
+
+    private fun startStats() {
+        statsJob?.cancel()
+        statsJob = viewModelScope.launch {
+            while (isActive) {
+                _engine.value?.let { _stats.value = it.stats() }
+                delay(250)
+            }
+        }
+    }
 
     fun refreshState() { _engine.value?.let { _state.value = it.state() } }
 

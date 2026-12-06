@@ -10,19 +10,32 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <unordered_set>
+#include <unordered_map>
 #include <vector>
 
 namespace drouin {
 
+// Pixel rectangle inside a tile, [x0, x1) x [y0, y1).
+struct TileRect {
+    int x0 = kTileSize, y0 = kTileSize, x1 = 0, y1 = 0;
+    bool empty() const { return x0 >= x1 || y0 >= y1; }
+    void add(int ax0, int ay0, int ax1, int ay1) {
+        if (ax0 < x0) x0 = ax0;
+        if (ay0 < y0) y0 = ay0;
+        if (ax1 > x1) x1 = ax1;
+        if (ay1 > y1) y1 = ay1;
+    }
+    static TileRect full() { TileRect r; r.x0 = 0; r.y0 = 0; r.x1 = kTileSize; r.y1 = kTileSize; return r; }
+};
+
 struct DirtyTile {
     uint32_t layerId;
     TileKey key;
-    bool operator==(const DirtyTile& o) const { return layerId == o.layerId && key == o.key; }
+    TileRect rect;  // the part of the tile that changed
 };
-struct DirtyTileHash {
-    size_t operator()(const DirtyTile& d) const { return TileKeyHash()(d.key) * 31u + d.layerId; }
-};
+
+// Pseudo layer id of the prediction overlay (drawn right above the stroke's layer).
+constexpr uint32_t kOverlayLayerId = 0xFFFFFFFFu;
 
 // Immutable view of a document for saving on another thread. Holding the tile
 // pointers is enough: tiles are never modified once they are outside a stroke.
@@ -72,9 +85,19 @@ public:
     bool canRedo() const { return history_.canRedo(); }
     const History& history() const { return history_; }
 
+    // Motion prediction: paints where the pen is expected to be `horizonMs` from
+    // now into a throw-away overlay. Replaced on every update, never in history,
+    // never saved. Disabled for the eraser.
+    void updatePrediction(float horizonMs);
+    void clearPrediction();
+    const Layer& overlay() const { return overlay_; }
+    // Layer the overlay belongs above, or 0 when there is nothing predicted.
+    uint32_t overlayTargetLayer() const { return overlayTarget_; }
+
     // Tiles changed since the last call (for the renderer to re-upload).
     std::vector<DirtyTile> takeDirtyTiles();
     void markAllDirty();
+    bool hasDirtyTiles() const { return !dirty_.empty(); }
 
     DocumentSnapshot snapshot() const;  // safe mid-stroke: uses pre-stroke tiles
     static std::unique_ptr<Document> fromSnapshot(const DocumentSnapshot& s);
@@ -84,9 +107,21 @@ public:
 
 private:
     struct StrokeState;
+    struct DirtyKey {
+        uint32_t layerId; TileKey key;
+        bool operator==(const DirtyKey& o) const { return layerId == o.layerId && key == o.key; }
+    };
+    struct DirtyKeyHash {
+        size_t operator()(const DirtyKey& d) const { return TileKeyHash()(d.key) * 31u + d.layerId; }
+    };
     void applyDab(const Dab& d);
+    void applyOverlayDab(const Dab& d);
     uint8_t* strokeTile(TileKey k, const uint8_t** original, uint16_t** coverage);
-    void markDirty(uint32_t layerId, TileKey k) { dirty_.insert({layerId, k}); }
+    void markDirty(uint32_t layerId, TileKey k) { dirty_[{layerId, k}] = TileRect::full(); }
+    void markDirtyRect(uint32_t layerId, TileKey k, int x0, int y0, int x1, int y1) {
+        dirty_[{layerId, k}].add(x0, y0, x1, y1);
+    }
+    friend void swapEntryTiles(Document&, HistoryEntry&, Layer*);
 
     int width_, height_;
     Color background_;
@@ -95,7 +130,10 @@ private:
     uint32_t nextLayerId_ = 1;
     History history_;
     std::unique_ptr<StrokeState> stroke_;
-    std::unordered_set<DirtyTile, DirtyTileHash> dirty_;
+    std::unordered_map<DirtyKey, TileRect, DirtyKeyHash> dirty_;
+    Layer overlay_{kOverlayLayerId, "previsão"};
+    uint32_t overlayTarget_ = 0;
+    std::vector<std::pair<TileKey, TileRect>> overlayTouched_;
 };
 
 }  // namespace drouin

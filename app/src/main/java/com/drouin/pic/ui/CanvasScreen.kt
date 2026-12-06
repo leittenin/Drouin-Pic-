@@ -21,6 +21,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -49,11 +52,12 @@ import com.drouin.pic.canvas.CanvasView
 import com.drouin.pic.engine.BrushSettings
 import com.drouin.pic.engine.Engine
 import com.drouin.pic.engine.Rgb
+import com.drouin.pic.engine.ViewAction
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
-private enum class Panel { None, Brush, Color }
+private enum class Panel { None, Brush, Color, View }
 
 @Composable
 fun CanvasScreen(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (Boolean) -> Unit) {
@@ -138,7 +142,11 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val deg = Math.toDegrees(state.rotationRad.toDouble()).roundToInt()
-                Chip("${(state.zoom * 100).roundToInt()}%" + if (deg != 0) "  ·  $deg°" else "") { vm.fitView() }
+                val label = "${(state.zoom * 100).roundToInt()}%" +
+                    (if (deg != 0) "  ·  $deg°" else "") + (if (state.mirrored) "  ·  espelhado" else "")
+                Chip(label, color = if (panel == Panel.View) Dp.Accent else Dp.Text) {
+                    panel = if (panel == Panel.View) Panel.None else Panel.View
+                }
                 Chip(
                     when (saveStatus) {
                         SaveStatus.Saved -> "Salvo"
@@ -151,12 +159,53 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
             }
         }
 
+        AnimatedVisibility(
+            !immersive && panel == Panel.View,
+            Modifier.align(Alignment.TopCenter),
+            enter = fadeIn() + slideInVertically { -it / 4 },
+            exit = fadeOut() + slideOutVertically { -it / 4 },
+        ) {
+            Column(
+                Modifier.statusBarsPadding().padding(top = 52.dp, start = 12.dp, end = 12.dp)
+                    .widthIn(max = 360.dp).fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp)).background(Dp.Surface)
+                    .border(1.dp, Dp.Hairline, RoundedCornerShape(22.dp))
+                    .padding(8.dp),
+            ) {
+                ActionRow("Ajustar à tela") { vm.viewAction(ViewAction.Fit); panel = Panel.None }
+                ActionRow("Tamanho real (100%)") { vm.viewAction(ViewAction.Zoom100); panel = Panel.None }
+                ActionRow("Zerar rotação", enabled = state.rotationRad != 0f) { vm.viewAction(ViewAction.ResetRotation) }
+                ToggleRow("Espelhar visualização", state.mirrored) { vm.toggleMirror() }
+                ToggleRow("Predição do traço", state.prediction) { vm.setPrediction(it) }
+                val statsOn by vm.showStats.collectAsState()
+                ToggleRow("Mostrar desempenho", statsOn) { vm.setShowStats(it) }
+            }
+        }
+
+        val showStats by vm.showStats.collectAsState()
+        if (showStats) {
+            val st by vm.stats.collectAsState()
+            Box(
+                Modifier.align(Alignment.TopStart).statusBarsPadding().padding(top = 52.dp, start = 10.dp)
+                    .clip(RoundedCornerShape(10.dp)).background(Color(0xCC111215)).padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                BasicText(
+                    "${st.fps.roundToInt()} fps\n" +
+                        "quadro ${"%.1f".format(st.frameMs)} ms\n" +
+                        "pintura ${"%.1f".format(st.paintMs)} ms\n" +
+                        "envios ${"%.1f".format(st.uploadsPerFrame)}/quadro\n" +
+                        "atraso ${st.latencyMs.roundToInt()} ms",
+                    style = Dp.small.copy(color = Color(0xFFB8F5C8)),
+                )
+            }
+        }
+
         Column(
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp, start = 12.dp, end = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             AnimatedVisibility(
-                visible = !immersive && panel != Panel.None,
+                visible = !immersive && (panel == Panel.Brush || panel == Panel.Color),
                 enter = fadeIn() + slideInVertically { it / 3 },
                 exit = fadeOut() + slideOutVertically { it / 3 },
             ) {
@@ -174,7 +223,7 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                             onChange = { f -> vm.updateCurrent(f) },
                         )
                         Panel.Color -> ColorPanel(brush) { f -> vm.brush.value = f(vm.brush.value) }
-                        Panel.None -> Unit
+                        Panel.None, Panel.View -> Unit
                     }
                 }
             }
@@ -237,10 +286,13 @@ private fun pct(v: Float) = "${(v * 100).roundToInt()}%"
 
 @Composable
 private fun BrushPanel(title: String, s: BrushSettings, isEraser: Boolean, onChange: ((BrushSettings) -> BrushSettings) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             BasicText(title, style = Dp.title, modifier = Modifier.weight(1f))
-            BasicText("Redondo", style = Dp.small)
+            BasicText("deslize para mais ajustes", style = Dp.small)
         }
         PillSlider("Tamanho", sizeToSlider(s.size), "${s.size.roundToInt()} px", { v -> onChange { it.copy(size = sliderToSize(v)) } })
         PillSlider("Opacidade", s.opacity, pct(s.opacity), { v -> onChange { it.copy(opacity = v.coerceAtLeast(0.01f)) } })
@@ -252,6 +304,19 @@ private fun BrushPanel(title: String, s: BrushSettings, isEraser: Boolean, onCha
             PillSlider("Pressão → opacidade", s.pressureOpacity, pct(s.pressureOpacity), { v -> onChange { it.copy(pressureOpacity = v) } })
         }
         PillSlider("Espaçamento", (s.spacing - 0.02f) / 0.98f, pct(s.spacing), { v -> onChange { it.copy(spacing = 0.02f + v * 0.98f) } })
+        BasicText("Forma e caneta", style = Dp.small, modifier = Modifier.padding(top = 6.dp, start = 4.dp))
+        PillSlider("Redondeza", s.roundness, pct(s.roundness), { v -> onChange { it.copy(roundness = v.coerceAtLeast(0.05f)) } })
+        PillSlider("Ângulo", s.angle / 180f, "${s.angle.roundToInt()}°", { v -> onChange { it.copy(angle = v * 180f) } })
+        PillSlider("Inclinação → forma", s.tiltRoundness, pct(s.tiltRoundness), { v -> onChange { it.copy(tiltRoundness = v) } })
+        PillSlider(
+            "Velocidade → tamanho", (s.velocitySize + 1f) / 2f,
+            when {
+                s.velocitySize > 0.02f -> "afina ${pct(s.velocitySize)}"
+                s.velocitySize < -0.02f -> "engrossa ${pct(-s.velocitySize)}"
+                else -> "desligado"
+            },
+            { v -> onChange { it.copy(velocitySize = (v * 2f - 1f).let { x -> if (kotlin.math.abs(x) < 0.04f) 0f else x }) } },
+        )
     }
 }
 

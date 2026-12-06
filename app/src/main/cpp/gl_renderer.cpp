@@ -80,6 +80,7 @@ GLuint GlRenderer::link(const char* vs, const char* fs) {
 void GlRenderer::onContextCreated(Document& doc) {
     // Old GL names died with the previous context; just forget them.
     textures_.clear();
+    needsMips_.clear();
 
     texProgram_ = link(kQuadVs, kTexFs);
     uTexMatrix_ = glGetUniformLocation(texProgram_, "uMatrix");
@@ -129,9 +130,11 @@ void GlRenderer::onResize(int w, int h) {
 void GlRenderer::releaseTextures() {
     for (auto& kv : textures_) glDeleteTextures(1, &kv.second);
     textures_.clear();
+    needsMips_.clear();
 }
 
-void GlRenderer::sync(Document& doc) {
+int GlRenderer::sync(Document& doc, bool mipsNow) {
+    int uploads = 0;
     for (const DirtyTile& d : doc.takeDirtyTiles()) {
         const uint64_t key = texKey(d.layerId, d.key);
         Layer* layer = doc.layerById(d.layerId);
@@ -139,29 +142,71 @@ void GlRenderer::sync(Document& doc) {
         auto it = textures_.find(key);
         if (!tile) {
             if (it != textures_.end()) {
+                needsMips_.erase(it->second);
                 glDeleteTextures(1, &it->second);
                 textures_.erase(it);
             }
             continue;
         }
         GLuint tex;
+        TileRect r = d.rect;
         if (it == textures_.end()) {
             glGenTextures(1, &tex);
             glBindTexture(GL_TEXTURE_2D, tex);
             const int levels = 1 + int(std::log2(float(kTileSize)));
             glTexStorage2D(GL_TEXTURE_2D, levels, GL_RGBA8, kTileSize, kTileSize);
             textures_.emplace(key, tex);
+            r = TileRect::full();  // new texture: everything
         } else {
             tex = it->second;
             glBindTexture(GL_TEXTURE_2D, tex);
         }
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kTileSize, kTileSize, GL_RGBA, GL_UNSIGNED_BYTE, tile->px.data());
-        glGenerateMipmap(GL_TEXTURE_2D);
+        if (r.empty()) continue;
+        // Upload only the changed rectangle, reading it straight out of the tile.
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, kTileSize);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS, r.x0);
+        glPixelStorei(GL_UNPACK_SKIP_ROWS, r.y0);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0, GL_RGBA, GL_UNSIGNED_BYTE,
+                        tile->px.data());
+        ++uploads;
+        needsMips_.insert(tex);
+    }
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+    if (mipsNow && !needsMips_.empty()) {
+        for (GLuint tex : needsMips_) {
+            glBindTexture(GL_TEXTURE_2D, tex);
+            glGenerateMipmap(GL_TEXTURE_2D);
+        }
+        needsMips_.clear();
+    }
+    return uploads;
+}
+
+void GlRenderer::drawLayerTiles(uint32_t layerId, float opacity, const Document& doc, int tx0, int ty0,
+                                int tx1, int ty1) {
+    glUniform1f(uTexOpacity_, opacity);
+    for (int ty = ty0; ty <= ty1; ++ty) {
+        for (int tx = tx0; tx <= tx1; ++tx) {
+            auto it = textures_.find(texKey(layerId, {tx, ty}));
+            if (it == textures_.end()) continue;
+            // Tiles on the right/bottom edge are cut at the canvas border.
+            const float w = float(std::min(kTileSize, doc.width() - tx * kTileSize));
+            const float h = float(std::min(kTileSize, doc.height() - ty * kTileSize));
+            glBindTexture(GL_TEXTURE_2D, it->second);
+            glUniform2f(uTexOrigin_, float(tx * kTileSize), float(ty * kTileSize));
+            glUniform2f(uTexSize_, w, h);
+            glUniform2f(uTexUv_, w / kTileSize, h / kTileSize);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        }
     }
 }
 
-void GlRenderer::draw(Document& doc, const ViewTransform& view) {
-    sync(doc);
+int GlRenderer::draw(Document& doc, const ViewTransform& view) {
+    // Below 100% the GPU samples mip levels, so they must be fresh; above, they can
+    // wait until the stroke is over.
+    const int uploads = sync(doc, view.zoom() < 0.999f || !doc.strokeActive());
 
     glClearColor(0.105f, 0.11f, 0.125f, 1.0f);  // workspace
     glClear(GL_COLOR_BUFFER_BIT);
@@ -201,27 +246,16 @@ void GlRenderer::draw(Document& doc, const ViewTransform& view) {
     glActiveTexture(GL_TEXTURE0);
     glBindSampler(0, view.zoom() >= 2.0f ? samplerPixel_ : samplerSmooth_);
 
+    const uint32_t overlayAbove = doc.overlayTargetLayer();
     for (auto& layerPtr : doc.layers()) {
         const Layer& layer = *layerPtr;
         if (!layer.visible() || layer.opacity() <= 0) continue;
-        glUniform1f(uTexOpacity_, layer.opacity());
-        for (int ty = ty0; ty <= ty1; ++ty) {
-            for (int tx = tx0; tx <= tx1; ++tx) {
-                auto it = textures_.find(texKey(layer.id(), {tx, ty}));
-                if (it == textures_.end()) continue;
-                // Tiles on the right/bottom edge are cut at the canvas border.
-                const float w = float(std::min(kTileSize, doc.width() - tx * kTileSize));
-                const float h = float(std::min(kTileSize, doc.height() - ty * kTileSize));
-                glBindTexture(GL_TEXTURE_2D, it->second);
-                glUniform2f(uTexOrigin_, float(tx * kTileSize), float(ty * kTileSize));
-                glUniform2f(uTexSize_, w, h);
-                glUniform2f(uTexUv_, w / kTileSize, h / kTileSize);
-                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-            }
-        }
+        drawLayerTiles(layer.id(), layer.opacity(), doc, tx0, ty0, tx1, ty1);
+        if (layer.id() == overlayAbove) drawLayerTiles(kOverlayLayerId, layer.opacity(), doc, tx0, ty0, tx1, ty1);
     }
     glBindSampler(0, 0);
     glBindVertexArray(0);
+    return uploads;
 }
 
 }  // namespace drouin

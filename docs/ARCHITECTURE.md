@@ -40,10 +40,11 @@ A interface depende do motor; o motor não conhece a interface.
 ## Como um traço acontece
 
 1. `CanvasView` recebe o `MotionEvent` (com `requestUnbufferedDispatch`, sem esperar o quadro) e envia **todas** as amostras intermediárias com pressão, inclinação e tempo.
-2. A ponte JNI converte da tela para a tela de desenho com a transformação de visualização.
-3. `StrokeSampler` estabiliza, monta curvas suaves entre pontos e solta carimbos a cada `espaçamento × diâmetro`, interpolando a pressão.
-4. `Document::applyDab` acumula cobertura num buffer de 16 bits por bloco e recalcula o pixel a partir do bloco **original**. Por isso a opacidade é um limite real do traço: passar duas vezes no mesmo traço não escurece.
-5. Os blocos tocados ficam marcados; no próximo quadro o renderizador reenvia só eles.
+2. A ponte JNI converte da tela para a tela de desenho e só **enfileira** o comando (microssegundos). A thread da interface nunca pinta.
+3. A thread GL, antes de cada quadro, esvazia a fila: `StrokeSampler` estabiliza, monta curvas suaves e solta carimbos a cada `espaçamento × diâmetro`, interpolando pressão, inclinação e velocidade.
+4. `Document::applyDab` acumula cobertura num buffer de 16 bits e recalcula o pixel a partir do bloco **original** (opacidade é limite real do traço), com pontilhado onde a cobertura é parcial.
+5. A predição continua uma cópia do amostrador ~16 ms à frente numa camada temporária, refeita a cada quadro.
+6. O renderizador reenvia só os **retângulos** alterados e desenha. O atraso medido vai para o painel de desempenho.
 
 ## Memória e histórico
 

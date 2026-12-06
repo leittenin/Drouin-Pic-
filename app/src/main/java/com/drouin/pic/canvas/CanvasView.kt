@@ -62,6 +62,10 @@ class CanvasView(
     private var startMidY = 0f
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
 
+    // If the pen stops, no new events arrive; one late frame lets the engine drop a
+    // prediction that would otherwise stay ahead of the pen.
+    private val staleFrame = Runnable { requestRender() }
+
     init {
         engine.retain()
         setEGLContextClientVersion(3)
@@ -131,6 +135,8 @@ class CanvasView(
                     if (i >= 0) {
                         sendSamples(ev, i, includeHistory = true)
                         requestRender()
+                        removeCallbacks(staleFrame)
+                        postDelayed(staleFrame, 45)
                     }
                 }
                 Mode.Navigating -> moveGesture(ev)
@@ -155,6 +161,8 @@ class CanvasView(
                         listener.onDocumentChanged()
                     }
                     Mode.Navigating, Mode.Finishing -> {
+                        engine.endGesture()
+                        listener.onViewChanged()
                         val quick = ev.eventTime - gestureStart < 300 && !gestureMoved
                         if (quick && maxPointers == 2) listener.onUndoGesture()
                         else if (quick && maxPointers == 3) listener.onRedoGesture()
@@ -169,6 +177,7 @@ class CanvasView(
                     engine.strokeCancel()
                     requestRender()
                 }
+                if (mode == Mode.Navigating || mode == Mode.Finishing) engine.endGesture()
                 mode = Mode.Idle
             }
         }
@@ -180,7 +189,7 @@ class CanvasView(
         listener.onPrepareStroke(eraserTip)
         drawPointerId = ev.getPointerId(index)
         strokeStartTime = ev.eventTime
-        engine.strokeBegin()
+        engine.strokeBegin(ev.eventTime)
         sendSamples(ev, index, includeHistory = false)
         mode = Mode.Drawing
         requestRender()
@@ -270,7 +279,9 @@ class CanvasView(
         }
         engine.gesture(lastMidX, lastMidY, midX, midY, scale, dRot)
         lastMidX = midX; lastMidY = midY
-        if (hypot(midX - startMidX, midY - startMidY) > touchSlop || kotlin.math.abs(scale - 1f) > 0.02f) {
+        if (hypot(midX - startMidX, midY - startMidY) > touchSlop || kotlin.math.abs(scale - 1f) > 0.02f ||
+            kotlin.math.abs(dRot) > 0.02f
+        ) {
             gestureMoved = true
         }
         requestRender()

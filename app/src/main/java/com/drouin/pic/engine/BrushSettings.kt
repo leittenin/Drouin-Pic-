@@ -43,6 +43,10 @@ data class BrushSettings(
     val stabilization: Float = 0.2f,
     val pressureSize: Float = 1f,
     val pressureOpacity: Float = 0f,
+    val angle: Float = 0f,            // degrees
+    val roundness: Float = 1f,        // 1 = circle
+    val tiltRoundness: Float = 0.5f,  // pen tilt flattens the tip (needs a tilt-capable pen)
+    val velocitySize: Float = 0f,     // -1..1, >0 thins fast strokes
     val hue: Float = 220f,
     val saturation: Float = 0.25f,
     val value: Float = 0.12f,

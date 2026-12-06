@@ -21,7 +21,9 @@ struct InputSample {
 
 struct Dab {
     float x = 0, y = 0;
-    float radius = 1.0f;       // canvas pixels
+    float radius = 1.0f;       // canvas pixels (major semi-axis)
+    float angle = 0.0f;        // radians
+    float roundness = 1.0f;    // minor/major axis ratio
     float opacityCap = 1.0f;   // max coverage for this stroke at this point
     float flow = 1.0f;         // coverage added by this dab
 };
@@ -40,12 +42,23 @@ public:
     int dabCount() const { return dabCount_; }
 
 private:
-    struct P { Vec2 pos; float pressure; };
+    // A point on the stabilized path. tilt is (x, y) tilt vector, speed in px/ms.
+    struct P { Vec2 pos; float pressure; Vec2 tilt; float speed; };
+    static P lerp3(const P& a, const P& c, const P& b, float t);
 
     float shapedPressure(float p) const;
-    float radiusAt(float pressure) const;
+    float radiusAt(const P& p) const;
     void emitSegment(P a, P control, P b);
-    void emitDab(Vec2 pos, float pressure);
+    void emitDab(const P& p);
+
+public:
+    // Replaces where dabs go (used to run a copy of the sampler for prediction).
+    void setSink(DabSink sink) { sink_ = std::move(sink); }
+    StrokeSampler(const StrokeSampler&) = default;
+    StrokeSampler& operator=(const StrokeSampler&) = default;
+
+private:
+    float speed_ = 0;        // smoothed raw speed, px/ms
 
     BrushParams brush_;
     DabSink sink_;

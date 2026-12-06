@@ -128,3 +128,39 @@ fun ColorButton(color: Color, active: Boolean, onClick: () -> Unit) {
 fun Divider() {
     Box(Modifier.padding(horizontal = 4.dp).size(1.dp, 22.dp).background(Dp.Hairline))
 }
+
+/** Full-width menu row that runs an action. */
+@Composable
+fun ActionRow(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val click by rememberUpdatedState(onClick)
+    Box(
+        Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(14.dp))
+            .pointerInput(enabled) { if (enabled) detectTapGestures { click() } }
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        BasicText(label, style = Dp.label.copy(color = if (enabled) Dp.Text else Dp.TextDisabled))
+    }
+}
+
+/** Menu row with an on/off switch drawn in the app's own style. */
+@Composable
+fun ToggleRow(label: String, checked: Boolean, onToggle: (Boolean) -> Unit) {
+    val toggle by rememberUpdatedState(onToggle)
+    val on by rememberUpdatedState(checked)
+    Row(
+        Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(14.dp))
+            .pointerInput(Unit) { detectTapGestures { toggle(!on) } }
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicText(label, style = Dp.label, modifier = Modifier.weight(1f))
+        Box(
+            Modifier.size(40.dp, 24.dp).clip(RoundedCornerShape(12.dp))
+                .background(if (checked) Dp.Accent else Dp.Track),
+            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+        ) {
+            Box(Modifier.padding(3.dp).size(18.dp).clip(CircleShape).background(Color.White))
+        }
+    }
+}
