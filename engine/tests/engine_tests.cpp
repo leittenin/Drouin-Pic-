@@ -317,6 +317,278 @@ static void testPrediction() {
     CHECK(l && l->samplePixel(212, 200).r > 0.999f);
 }
 
+
+static void dot(Document& doc, BrushParams b, float x, float y) {
+    doc.beginStroke(b);
+    doc.strokeInput({x, y, 1, 0, 0, 0});
+    doc.endStroke();
+}
+
+static void testLayers() {
+    std::puts("camadas: criar, ordem, ocultar, opacidade, excluir, duplicar, desfazer");
+    Document doc(600, 400);
+    const uint32_t base = doc.activeLayerId();
+    BrushParams red = hardBlack(40); red.color = {1, 0, 0, 1};
+    dot(doc, red, 100, 100);
+    const uint32_t top = doc.newLayer();
+    CHECK(top != 0 && doc.activeLayerId() == top && doc.layers().size() == 2);
+    BrushParams blue = hardBlack(40); blue.color = {0, 0, 1, 1};
+    dot(doc, blue, 100, 100);
+    CHECK(doc.samplePixel(100, 100).b > 0.99f);               // top wins
+    doc.setLayerVisible(top, false);
+    CHECK(doc.samplePixel(100, 100).r > 0.99f);
+    doc.setLayerVisible(top, true);
+    doc.setLayerOpacity(top, 0.3f);
+    doc.setLayerOpacity(top, 0.5f);                            // coalesces with the previous step
+    Color c = doc.samplePixel(100, 100);
+    NEAR(c.r, 0.5, 0.02); NEAR(c.b, 0.5, 0.02);
+    const size_t steps = doc.history().undoCount();
+    doc.undo();                                                // one undo restores 100%
+    CHECK(doc.history().undoCount() == steps - 1);
+    CHECK(doc.samplePixel(100, 100).b > 0.99f);
+    doc.redo();
+    CHECK(doc.moveLayer(top, 0));                              // send blue below red
+    CHECK(doc.samplePixel(100, 100).r > 0.99f);
+    doc.undo();
+    CHECK(doc.samplePixel(100, 100).b > 0.4f);
+    const uint32_t dup = doc.duplicateLayer(base);
+    CHECK(dup != 0 && doc.layers().size() == 3);
+    CHECK(doc.layerById(dup)->tile({0, 0}) == doc.layerById(base)->tile({0, 0}));  // shares pixels
+    CHECK(doc.deleteLayer(dup) && doc.layers().size() == 2);
+    doc.undo();
+    CHECK(doc.layers().size() == 3);
+    CHECK(doc.clearLayer(base));
+    CHECK(doc.layerById(base)->tileCount() == 0);
+    doc.undo();
+    CHECK(doc.layerById(base)->tileCount() > 0);
+    // painting after structural edits still undoes correctly
+    dot(doc, red, 300, 300);
+    doc.undo();
+    NEAR(doc.samplePixel(300, 300).r, 1.0, 0.001);
+    NEAR(doc.samplePixel(300, 300).g, 1.0, 0.001);
+}
+
+static void testBlendModes() {
+    std::puts("modos de mesclagem");
+    Document doc(200, 200, {1, 1, 1, 1});
+    BrushParams gray = hardBlack(60); gray.color = {0.5f, 0.5f, 0.5f, 1};
+    dot(doc, gray, 100, 100);
+    const uint32_t top = doc.newLayer();
+    BrushParams g2 = hardBlack(60); g2.color = {0.5f, 0.5f, 0.5f, 1};
+    dot(doc, g2, 100, 100);
+    doc.setLayerBlend(top, BlendMode::Multiply);
+    NEAR(doc.samplePixel(100, 100).r, 0.25, 0.01);
+    doc.setLayerBlend(top, BlendMode::Screen);
+    NEAR(doc.samplePixel(100, 100).r, 0.75, 0.01);
+    doc.setLayerBlend(top, BlendMode::Add);
+    NEAR(doc.samplePixel(100, 100).r, 1.0, 0.01);
+    doc.setLayerBlend(top, BlendMode::Lighten);
+    NEAR(doc.samplePixel(100, 100).r, 0.5, 0.01);
+    // multiply over white paper outside the lower dot leaves the top colour
+    doc.setLayerBlend(top, BlendMode::Multiply);
+    NEAR(doc.samplePixel(100, 100).r, 0.25, 0.01);
+}
+
+static void testMaskClipAlphaLock() {
+    std::puts("máscara, recorte e bloqueio de transparência");
+    Document doc(400, 200);
+    const uint32_t base = doc.activeLayerId();
+    BrushParams red = hardBlack(80); red.color = {1, 0, 0, 1};
+    dot(doc, red, 100, 100);
+    // mask: paint black hides, erase reveals
+    CHECK(doc.addMask(base));
+    doc.setPaintTarget(Channel::Mask);
+    BrushParams hide = hardBlack(20);
+    dot(doc, hide, 100, 100);
+    NEAR(doc.samplePixel(100, 100).g, 1.0, 0.01);              // hidden -> paper
+    CHECK(doc.samplePixel(80, 100).g < 0.05f);                 // rest still red
+    CHECK(doc.layerById(base)->tile({0, 0})->px[(100 * 256 + 100) * 4 + 3] == 255);  // pixels untouched
+    BrushParams reveal = hardBlack(20); reveal.tool = BlendTool::Erase;
+    dot(doc, reveal, 100, 100);
+    CHECK(doc.samplePixel(100, 100).g < 0.05f);
+    dot(doc, hide, 100, 100);
+    CHECK(doc.applyMask(base));
+    CHECK(!doc.layerById(base)->hasMask());
+    CHECK(doc.layerById(base)->tile({0, 0})->px[(100 * 256 + 100) * 4 + 3] < 10);
+    doc.undo();
+    CHECK(doc.layerById(base)->hasMask());
+    doc.setPaintTarget(Channel::Color);
+
+    // clipping: a big blue dot clipped to the red layer shows only inside red
+    const uint32_t clip = doc.newLayer();
+    BrushParams blue = hardBlack(160); blue.color = {0, 0, 1, 1};
+    dot(doc, blue, 150, 100);
+    doc.setLayerClipped(clip, true);
+    CHECK(doc.samplePixel(90, 100).b > 0.99f);                  // inside red: blue
+    CHECK(doc.samplePixel(200, 100).r > 0.99f && doc.samplePixel(200, 100).b > 0.99f);  // outside red: paper
+    doc.setLayerClipped(clip, false);
+    CHECK(doc.samplePixel(200, 100).r < 0.01f);
+
+    // alpha lock: recolour without spreading
+    Document a(300, 300);
+    dot(a, red, 150, 150);
+    a.setLayerAlphaLock(a.activeLayerId(), true);
+    BrushParams green = hardBlack(200); green.color = {0, 1, 0, 1};
+    dot(a, green, 150, 150);
+    CHECK(a.samplePixel(150, 150).g > 0.99f);
+    CHECK(a.samplePixel(150, 230).r > 0.99f && a.samplePixel(150, 230).b > 0.99f);  // outside the dot unchanged
+}
+
+static void testMergeAndImport() {
+    std::puts("mesclar para baixo e importar imagem");
+    Document doc(300, 300);
+    BrushParams red = hardBlack(60); red.color = {1, 0, 0, 1};
+    dot(doc, red, 100, 100);
+    const uint32_t top = doc.newLayer();
+    BrushParams g = hardBlack(60); g.color = {0.5f, 0.5f, 0.5f, 1};
+    dot(doc, g, 120, 100);
+    doc.setLayerBlend(top, BlendMode::Multiply);
+    const Color before = doc.samplePixel(110, 100), outside = doc.samplePixel(140, 100);
+    CHECK(doc.mergeDown(top));
+    CHECK(doc.layers().size() == 1);
+    Color after = doc.samplePixel(110, 100), out2 = doc.samplePixel(140, 100);
+    NEAR(after.r, before.r, 0.01); NEAR(after.g, before.g, 0.01);
+    NEAR(out2.r, outside.r, 0.01);
+    doc.undo();
+    CHECK(doc.layers().size() == 2);
+    // import a 2x2 image scaled nothing, at (10,10)
+    uint8_t img[16] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 0};
+    const uint32_t id = doc.importImage(img, 2, 2, 10, 10, "imagem");
+    CHECK(id != 0 && doc.activeLayerId() == id);
+    CHECK(doc.samplePixel(11, 10).g > 0.99f);
+    CHECK(doc.samplePixel(10, 11).b > 0.99f);
+    int tw, th;
+    auto th1 = doc.thumbnail(id, 64, &tw, &th);
+    CHECK(tw == 64 && th == 64 && th1.size() == 64u * 64u);
+}
+
+static void testSelection() {
+    std::puts("seleção: retângulo, elipse, laço, somar/subtrair, inverter, pintar dentro");
+    Document doc(512, 512);
+    doc.selectRect(100, 100, 200, 200, SelectMode::Replace);
+    CHECK(doc.selection().active);
+    CHECK(doc.selection().value(150, 150) == 255 && doc.selection().value(250, 150) == 0);
+    int edge = doc.selection().value(100, 150);   // pixel exactly at the border -> full
+    CHECK(edge == 255);
+    doc.selectEllipse(300, 300, 50, 50, SelectMode::Add);
+    CHECK(doc.selection().value(300, 300) == 255 && doc.selection().value(150, 150) == 255);
+    int aa = doc.selection().value(349, 300);
+    CHECK(aa > 0 && aa < 255 + 1);
+    doc.selectRect(140, 140, 160, 160, SelectMode::Subtract);
+    CHECK(doc.selection().value(150, 150) == 0 && doc.selection().value(110, 110) == 255);
+    // a stroke across the canvas only lands inside the selection
+    line(doc, hardBlack(30), {0, 120}, {511, 120});
+    CHECK(doc.samplePixel(150, 120).r < 0.05f);
+    NEAR(doc.samplePixel(250, 120).r, 1.0, 0.001);
+    doc.invertSelection();
+    line(doc, hardBlack(30), {0, 400}, {511, 400});
+    CHECK(doc.samplePixel(50, 400).r < 0.05f);
+    // lasso
+    doc.selectPolygon({{10, 10}, {90, 10}, {50, 80}}, SelectMode::Replace);
+    CHECK(doc.selection().value(50, 30) == 255 && doc.selection().value(85, 70) == 0);
+    doc.clearSelection();
+    CHECK(!doc.selection().active && doc.selection().value(0, 0) == 255);
+    doc.undo();
+    CHECK(doc.selection().active);
+    doc.selectAll();
+    CHECK(doc.selection().value(511, 511) == 255);
+}
+
+static void testTransform() {
+    std::puts("transformação: mover, escalar, cancelar, seleção");
+    Document doc(600, 400);
+    BrushParams b = hardBlack(40);
+    dot(doc, b, 100, 100);
+    CHECK(doc.beginTransform());
+    CHECK(doc.samplePixel(100, 100).r > 0.99f);                // lifted off the layer
+    Affine t; t.tx = 300; t.ty = 100;
+    doc.setTransform(t);
+    doc.commitTransform();
+    CHECK(doc.samplePixel(100, 100).r > 0.99f);
+    CHECK(doc.samplePixel(400, 200).r < 0.05f);                // moved
+    doc.undo();
+    CHECK(doc.samplePixel(100, 100).r < 0.05f && doc.samplePixel(400, 200).r > 0.99f);
+    // scale x2 around the dot centre
+    CHECK(doc.beginTransform());
+    Affine s; s.a = 2; s.d = 2; s.tx = -100; s.ty = -100;      // (100,100) stays fixed
+    doc.setTransform(s);
+    doc.commitTransform();
+    CHECK(doc.samplePixel(135, 100).r < 0.05f);               // radius 20 -> 40
+    // cancel restores exactly
+    const Color c0 = doc.samplePixel(130, 100);
+    CHECK(doc.beginTransform());
+    Affine m; m.tx = 50; doc.setTransform(m);
+    doc.cancelTransform();
+    NEAR(doc.samplePixel(130, 100).r, c0.r, 1e-6);
+    // transform only the selected half
+    Document d2(400, 400);
+    line(d2, hardBlack(20), {50, 200}, {350, 200});
+    d2.selectRect(200, 0, 400, 400, SelectMode::Replace);
+    CHECK(d2.beginTransform());
+    Affine up; up.ty = -100; d2.setTransform(up);
+    d2.commitTransform();
+    CHECK(d2.samplePixel(100, 200).r < 0.05f);                // left half stayed
+    CHECK(d2.samplePixel(300, 100).r < 0.05f);                // right half moved up
+    NEAR(d2.samplePixel(300, 200).r, 1.0, 0.01);
+    CHECK(d2.selection().value(300, 50) == 255 && d2.selection().value(300, 350) == 0);  // selection moved too
+    // nothing selected -> transform refuses
+    d2.selectRect(0, 0, 10, 10, SelectMode::Replace);
+    CHECK(!d2.beginTransform());
+}
+
+static void testBrushTextures() {
+    std::puts("grão, dispersão e variação");
+    Document doc(400, 400);
+    BrushParams g = hardBlack(80);
+    g.grain = 1.0f;
+    dot(doc, g, 200, 200);
+    int lo = 255, hi = 0;
+    for (int x = 180; x < 220; ++x) {
+        int a = doc.activeLayer()->tile({0, 0})->px[((200) * 256 + x) * 4 + 3];
+        lo = std::min(lo, a); hi = std::max(hi, a);
+    }
+    CHECK(hi - lo > 60);  // grain makes the solid dab uneven
+    BrushParams sp = hardBlack(10);
+    sp.scatter = 2.0f; sp.dabsPerStep = 4; sp.sizeJitter = 0.5f;
+    std::vector<Dab> dabs;
+    StrokeSampler s(sp, [&](const Dab& d) { dabs.push_back(d); });
+    for (int i = 0; i < 20; ++i) s.add({100.0f + i * 2, 100, 1, 0, 0, i * 8.0});
+    CHECK(dabs.size() >= 4);
+    float maxOff = 0;
+    for (auto& d : dabs) maxOff = std::max(maxOff, std::fabs(d.y - 100));
+    CHECK(maxOff > 3.0f);
+}
+
+static void testFileV2() {
+    std::puts("arquivo v2 com propriedades e máscara");
+    Document doc(500, 300);
+    BrushParams red = hardBlack(60); red.color = {1, 0, 0, 1};
+    dot(doc, red, 100, 100);
+    const uint32_t top = doc.newLayer();
+    dot(doc, hardBlack(60), 120, 100);
+    doc.setLayerBlend(top, BlendMode::Screen);
+    doc.setLayerOpacity(top, 0.6f);
+    doc.setLayerName(top, "Sombra ç");
+    doc.setLayerClipped(top, true);
+    doc.addMask(top);
+    doc.setPaintTarget(Channel::Mask);
+    dot(doc, hardBlack(20), 120, 100);
+    doc.setPaintTarget(Channel::Color);
+    std::string err;
+    CHECK(saveDocument(doc.snapshot(), "/tmp/drouin_v2.dpic", &err));
+    auto l = loadDocument("/tmp/drouin_v2.dpic", &err);
+    CHECK(l != nullptr);
+    if (!l) return;
+    CHECK(l->layers().size() == 2);
+    const Layer& lt = *l->layers()[1];
+    CHECK(lt.name() == "Sombra ç" && lt.blend() == BlendMode::Screen && lt.clipped() && lt.hasMask());
+    NEAR(lt.opacity(), 0.6, 1e-6);
+    for (int x = 60; x < 160; x += 7) {
+        Color a = doc.samplePixel(x, 100), b = l->samplePixel(x, 100);
+        NEAR(a.r, b.r, 1e-5); NEAR(a.g, b.g, 1e-5);
+    }
+}
+
 static void benchmark() {
     std::puts("desempenho (referência no host)");
     Document doc(4000, 4000);
@@ -357,6 +629,14 @@ int main() {
     testEllipseTiltVelocity();
     testDirtyRectsAndDither();
     testPrediction();
+    testLayers();
+    testBlendModes();
+    testMaskClipAlphaLock();
+    testMergeAndImport();
+    testSelection();
+    testTransform();
+    testBrushTextures();
+    testFileV2();
     benchmark();
     std::printf("\n%d verificações, %d falhas\n", g_passed + g_failed, g_failed);
     return g_failed ? 1 : 0;

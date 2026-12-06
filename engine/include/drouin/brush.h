@@ -30,6 +30,14 @@ struct BrushParams {
     float tiltRoundness = 0.0f;    // how much pen tilt flattens the dab (0..1)
     bool tiltFollowsAzimuth = true;// with tilt, the dab turns to where the pen points
     float velocitySize = 0.0f;     // -1..1: >0 faster strokes get thinner, <0 thicker
+    // Texture and variation (pencil grain, charcoal, chalk, spray...)
+    float grain = 0.0f;            // 0..1, how much the paper grain eats into the dab
+    float grainScale = 1.0f;       // grain size multiplier (0.25..4)
+    float scatter = 0.0f;          // random offset, in diameters (0..3)
+    float sizeJitter = 0.0f;       // 0..1 random size reduction per dab
+    float opacityJitter = 0.0f;    // 0..1 random flow reduction per dab
+    float angleJitter = 0.0f;      // 0..1 => up to +-180 degrees
+    int dabsPerStep = 1;           // extra dabs per spacing step (spray), 1..16
     Color color{0.08f, 0.08f, 0.1f, 1.0f};
     BlendTool tool = BlendTool::Paint;
 };

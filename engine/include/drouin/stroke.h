@@ -50,6 +50,7 @@ private:
     float radiusAt(const P& p) const;
     void emitSegment(P a, P control, P b);
     void emitDab(const P& p);
+    void emitOne(const P& p);
 
 public:
     // Replaces where dabs go (used to run a copy of the sampler for prediction).
@@ -58,6 +59,8 @@ public:
     StrokeSampler& operator=(const StrokeSampler&) = default;
 
 private:
+    float rand01();          // deterministic per stroke (xorshift)
+    uint32_t rng_ = 0x9E3779B9u;
     float speed_ = 0;        // smoothed raw speed, px/ms
 
     BrushParams brush_;

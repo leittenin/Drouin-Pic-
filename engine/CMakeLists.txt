@@ -14,6 +14,10 @@ add_library(drouin_engine STATIC
     src/history.cpp
     src/stroke.cpp
     src/document.cpp
+    src/paint.cpp
+    src/composite.cpp
+    src/selection.cpp
+    src/transform.cpp
     src/view.cpp
     src/fileio.cpp
 )

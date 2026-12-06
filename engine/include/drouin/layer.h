@@ -1,10 +1,14 @@
-// Raster layer stored as sparse 256x256 tiles.
+// Raster layer stored as sparse 256x256 tiles, with an optional mask.
 //
 // Tiles are immutable once a stroke ends: a stroke never writes into a tile that
 // history or a save snapshot may be holding. On the first touch of a tile during a
 // stroke the engine records the old pointer in history and installs a fresh copy
-// (see Document). This gives cheap undo (only touched tiles are kept) and lets the
-// autosave thread compress a snapshot without locking the painting thread.
+// (see Document). This gives cheap undo (only touched tiles are kept), cheap layer
+// snapshots (copying a layer copies pointers, not pixels) and lets the autosave
+// thread compress a snapshot without locking the painting thread.
+//
+// Mask tiles reuse the Tile type; the mask value is stored in every channel
+// (grey). A missing mask tile means "fully visible" (255).
 #pragma once
 
 #include "core.h"
@@ -19,10 +23,18 @@ namespace drouin {
 struct Tile {
     std::array<uint8_t, kTileBytes> px{};  // premultiplied RGBA8, zero = transparent
     bool isEmpty() const;
+    bool isFull() const;                   // every alpha byte == 255
 };
 
 using TilePtr = std::shared_ptr<Tile>;
 using TileMap = std::unordered_map<TileKey, TilePtr, TileKeyHash>;
+
+// Blend modes that the GPU can composite exactly with fixed-function blending
+// on premultiplied colour (see GlRenderer and composite.cpp for the formulas).
+enum class BlendMode : uint8_t { Normal = 0, Multiply = 1, Screen = 2, Add = 3, Lighten = 4 };
+constexpr int kBlendModeCount = 5;
+
+enum class Channel : uint8_t { Color = 0, Mask = 1 };
 
 class Layer {
 public:
@@ -36,21 +48,37 @@ public:
     void setOpacity(float o) { opacity_ = clamp01(o); }
     bool visible() const { return visible_; }
     void setVisible(bool v) { visible_ = v; }
+    BlendMode blend() const { return blend_; }
+    void setBlend(BlendMode b) { blend_ = b; }
+    bool alphaLocked() const { return alphaLock_; }
+    void setAlphaLocked(bool v) { alphaLock_ = v; }
+    // Clipping: this layer only shows where the nearest non-clipped layer below has alpha.
+    bool clipped() const { return clip_; }
+    void setClipped(bool v) { clip_ = v; }
+    bool hasMask() const { return hasMask_; }
+    void setHasMask(bool v) { hasMask_ = v; if (!v) mask_.clear(); }
 
-    // Returns nullptr when the tile has never been painted (fully transparent).
-    TilePtr tile(TileKey k) const;
+    // Returns nullptr when the tile does not exist (transparent / mask fully visible).
+    TilePtr tile(TileKey k, Channel ch = Channel::Color) const;
     // Replaces the tile pointer (nullptr removes it). Returns the previous pointer.
-    TilePtr exchange(TileKey k, TilePtr t);
+    TilePtr exchange(TileKey k, TilePtr t, Channel ch = Channel::Color);
 
-    const TileMap& tiles() const { return tiles_; }
+    const TileMap& tiles(Channel ch = Channel::Color) const { return ch == Channel::Color ? tiles_ : mask_; }
     size_t tileCount() const { return tiles_.size(); }
+    void clearPixels() { tiles_.clear(); }
 
 private:
+    TileMap& map(Channel ch) { return ch == Channel::Color ? tiles_ : mask_; }
     uint32_t id_;
     std::string name_;
     float opacity_ = 1.0f;
     bool visible_ = true;
+    BlendMode blend_ = BlendMode::Normal;
+    bool alphaLock_ = false;
+    bool clip_ = false;
+    bool hasMask_ = false;
     TileMap tiles_;
+    TileMap mask_;
 };
 
 }  // namespace drouin

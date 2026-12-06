@@ -12,11 +12,16 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.unit.dp
 
 /** Original line icons drawn in code on a 24-unit grid (no icon font, no third-party set). */
-enum class Glyph { Undo, Redo, Brush, Eraser, Sliders, Hide, Show }
+enum class Glyph {
+    Undo, Redo, Brush, Eraser, Sliders, Hide, Show, Select, Transform, Layers, Eye, EyeOff, Plus, More,
+    Lock, Mask, Picker, Trash, Up, Down, Copy, Merge, Check, Close, FlipH, FlipV, Image, Clip,
+}
 
 @Composable
 fun GlyphIcon(glyph: Glyph, tint: Color, modifier: Modifier = Modifier) {
@@ -90,6 +95,102 @@ private fun DrawScope.drawGlyph(g: Glyph, tint: Color) {
             }
             if (g == Glyph.Show) drawRoundRect(tint, topLeft = p(8f, 8f), size = Size(8f * u, 8f * u),
                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.5f * u))
+        }
+        Glyph.Select -> {
+            drawRoundRect(tint, topLeft = p(4f, 5f), size = Size(16f * u, 14f * u), cornerRadius = CornerRadius(2f * u),
+                style = Stroke(width = 1.8f * u, pathEffect = PathEffect.dashPathEffect(floatArrayOf(3f * u, 2.5f * u))))
+        }
+        Glyph.Transform -> {
+            drawRect(tint, topLeft = p(6f, 6f), size = Size(12f * u, 12f * u), style = stroke)
+            for ((x, y) in listOf(6f to 6f, 18f to 6f, 6f to 18f, 18f to 18f)) drawCircle(tint, 2.2f * u, p(x, y))
+        }
+        Glyph.Layers -> {
+            fun diamond(y: Float) = Path().apply {
+                moveTo(12f * u, (y - 4f) * u); lineTo(20f * u, y * u); lineTo(12f * u, (y + 4f) * u); lineTo(4f * u, y * u); close()
+            }
+            drawPath(diamond(9f), tint, style = stroke)
+            val lower = Path().apply { moveTo(4f * u, 13.5f * u); lineTo(12f * u, 17.5f * u); lineTo(20f * u, 13.5f * u) }
+            drawPath(lower, tint, style = stroke)
+        }
+        Glyph.Eye, Glyph.EyeOff -> {
+            val eye = Path().apply {
+                moveTo(3f * u, 12f * u)
+                quadraticBezierTo(12f * u, 4f * u, 21f * u, 12f * u)
+                quadraticBezierTo(12f * u, 20f * u, 3f * u, 12f * u)
+            }
+            drawPath(eye, tint, style = stroke)
+            drawCircle(tint, 2.6f * u, p(12f, 12f), style = stroke)
+            if (g == Glyph.EyeOff) drawLine(tint, p(5f, 19f), p(19f, 5f), strokeWidth = 1.8f * u, cap = StrokeCap.Round)
+        }
+        Glyph.Plus -> {
+            drawLine(tint, p(12f, 5f), p(12f, 19f), strokeWidth = 1.8f * u, cap = StrokeCap.Round)
+            drawLine(tint, p(5f, 12f), p(19f, 12f), strokeWidth = 1.8f * u, cap = StrokeCap.Round)
+        }
+        Glyph.More -> for (x in listOf(6f, 12f, 18f)) drawCircle(tint, 1.7f * u, p(x, 12f))
+        Glyph.Lock -> {
+            drawRoundRect(tint, topLeft = p(6f, 11f), size = Size(12f * u, 9f * u), cornerRadius = CornerRadius(2f * u), style = stroke)
+            val shackle = Path().apply { moveTo(8.5f * u, 11f * u); lineTo(8.5f * u, 8f * u); cubicTo(8.5f * u, 3.5f * u, 15.5f * u, 3.5f * u, 15.5f * u, 8f * u); lineTo(15.5f * u, 11f * u) }
+            drawPath(shackle, tint, style = stroke)
+        }
+        Glyph.Mask -> {
+            drawRoundRect(tint, topLeft = p(4f, 5f), size = Size(16f * u, 14f * u), cornerRadius = CornerRadius(2.5f * u), style = stroke)
+            drawCircle(tint, 4f * u, p(12f, 12f))
+        }
+        Glyph.Picker -> {
+            rotate(45f, p(12f, 12f)) {
+                drawRoundRect(tint, topLeft = p(10f, 2.5f), size = Size(4f * u, 6f * u), cornerRadius = CornerRadius(1.5f * u))
+                drawRect(tint, topLeft = p(10.8f, 8.5f), size = Size(2.4f * u, 9f * u), style = stroke)
+                drawLine(tint, p(12f, 17.5f), p(12f, 21f), strokeWidth = 1.8f * u, cap = StrokeCap.Round)
+            }
+        }
+        Glyph.Trash -> {
+            drawLine(tint, p(5f, 7f), p(19f, 7f), strokeWidth = 1.8f * u, cap = StrokeCap.Round)
+            drawLine(tint, p(10f, 4.5f), p(14f, 4.5f), strokeWidth = 1.8f * u, cap = StrokeCap.Round)
+            val bin = Path().apply { moveTo(7f * u, 7f * u); lineTo(8f * u, 20f * u); lineTo(16f * u, 20f * u); lineTo(17f * u, 7f * u) }
+            drawPath(bin, tint, style = stroke)
+        }
+        Glyph.Up, Glyph.Down -> {
+            val path = Path().apply { moveTo(6f * u, 14.5f * u); lineTo(12f * u, 8.5f * u); lineTo(18f * u, 14.5f * u) }
+            if (g == Glyph.Down) rotate(180f, p(12f, 12f)) { drawPath(path, tint, style = stroke) }
+            else drawPath(path, tint, style = stroke)
+        }
+        Glyph.Copy -> {
+            drawRoundRect(tint, topLeft = p(8f, 8f), size = Size(12f * u, 12f * u), cornerRadius = CornerRadius(2f * u), style = stroke)
+            val back = Path().apply { moveTo(5f * u, 15f * u); lineTo(5f * u, 6f * u); quadraticBezierTo(5f * u, 4f * u, 7f * u, 4f * u); lineTo(15f * u, 4f * u) }
+            drawPath(back, tint, style = stroke)
+        }
+        Glyph.Merge -> {
+            val path = Path().apply { moveTo(7f * u, 5f * u); lineTo(12f * u, 11f * u); lineTo(17f * u, 5f * u); moveTo(12f * u, 11f * u); lineTo(12f * u, 16f * u) }
+            drawPath(path, tint, style = stroke)
+            drawLine(tint, p(6f, 19.5f), p(18f, 19.5f), strokeWidth = 1.8f * u, cap = StrokeCap.Round)
+        }
+        Glyph.Check -> {
+            val path = Path().apply { moveTo(5f * u, 12.5f * u); lineTo(10f * u, 17.5f * u); lineTo(19f * u, 7f * u) }
+            drawPath(path, tint, style = stroke)
+        }
+        Glyph.Close -> {
+            drawLine(tint, p(6f, 6f), p(18f, 18f), strokeWidth = 1.8f * u, cap = StrokeCap.Round)
+            drawLine(tint, p(18f, 6f), p(6f, 18f), strokeWidth = 1.8f * u, cap = StrokeCap.Round)
+        }
+        Glyph.FlipH, Glyph.FlipV -> rotate(if (g == Glyph.FlipV) 90f else 0f, p(12f, 12f)) {
+            drawLine(tint, p(12f, 3f), p(12f, 21f), strokeWidth = 1.4f * u, cap = StrokeCap.Round,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(2f * u, 2f * u)))
+            val l = Path().apply { moveTo(9.5f * u, 6f * u); lineTo(3.5f * u, 17f * u); lineTo(9.5f * u, 17f * u); close() }
+            val r = Path().apply { moveTo(14.5f * u, 6f * u); lineTo(20.5f * u, 17f * u); lineTo(14.5f * u, 17f * u); close() }
+            drawPath(l, tint, style = stroke)
+            drawPath(r, tint)
+        }
+        Glyph.Image -> {
+            drawRoundRect(tint, topLeft = p(3.5f, 5f), size = Size(17f * u, 14f * u), cornerRadius = CornerRadius(2f * u), style = stroke)
+            val m = Path().apply { moveTo(5f * u, 17f * u); lineTo(10f * u, 11f * u); lineTo(13f * u, 14.5f * u); lineTo(15f * u, 12.5f * u); lineTo(19f * u, 17f * u) }
+            drawPath(m, tint, style = stroke)
+            drawCircle(tint, 1.6f * u, p(15.5f, 8.5f))
+        }
+        Glyph.Clip -> {
+            val path = Path().apply { moveTo(8f * u, 5f * u); lineTo(8f * u, 13f * u); quadraticBezierTo(8f * u, 17f * u, 12f * u, 17f * u); lineTo(18f * u, 17f * u) }
+            drawPath(path, tint, style = stroke)
+            val arrow = Path().apply { moveTo(15f * u, 14f * u); lineTo(18f * u, 17f * u); lineTo(15f * u, 20f * u) }
+            drawPath(arrow, tint, style = stroke)
         }
     }
 }

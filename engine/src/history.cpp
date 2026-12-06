@@ -3,6 +3,8 @@
 namespace drouin {
 
 size_t HistoryEntry::bytes() const {
+    // State entries share tiles with the document; only tile entries retain
+    // pixels that may exist nowhere else.
     size_t n = 0;
     for (auto& kv : tiles)
         if (kv.second) n += kTileBytes;
@@ -10,6 +12,8 @@ size_t HistoryEntry::bytes() const {
 }
 
 void History::push(HistoryEntry e) {
+    if (!e.coalesceKey.empty() && redo_.empty() && !undo_.empty() && undo_.back().coalesceKey == e.coalesceKey)
+        return;  // the earlier entry already holds the "before" state
     redo_.clear();
     undo_.push_back(std::move(e));
     trim();

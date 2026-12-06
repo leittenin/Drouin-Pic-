@@ -1,0 +1,507 @@
+package com.drouin.pic.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import com.drouin.pic.CanvasViewModel
+import com.drouin.pic.Hsv
+import com.drouin.pic.Tool
+import com.drouin.pic.engine.BlendMode
+import com.drouin.pic.engine.BrushLibrary
+import com.drouin.pic.engine.BrushSettings
+import com.drouin.pic.engine.LayerInfo
+import com.drouin.pic.engine.Rgb
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.roundToInt
+
+// ---------------------------------------------------------------------------- shared bits
+
+@Composable
+fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val select by rememberUpdatedState(onSelect)
+    Row(
+        modifier.clip(RoundedCornerShape(12.dp)).background(Dp.Track).padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        options.forEachIndexed { i, label ->
+            Box(
+                Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(9.dp))
+                    .background(if (i == selected) Dp.SurfaceRaised else Color.Transparent)
+                    .pointerInput(i) { detectTapGestures { select(i) } },
+                contentAlignment = Alignment.Center,
+            ) { BasicText(label, style = Dp.small.copy(color = if (i == selected) Dp.Text else Dp.TextMuted)) }
+        }
+    }
+}
+
+@Composable
+fun IconAction(glyph: Glyph, label: String, enabled: Boolean = true, danger: Boolean = false, onClick: () -> Unit) {
+    val click by rememberUpdatedState(onClick)
+    val tint = when { !enabled -> Dp.TextDisabled; danger -> Dp.Danger; else -> Dp.Text }
+    Column(
+        Modifier.width(64.dp).clip(RoundedCornerShape(12.dp))
+            .pointerInput(enabled) { if (enabled) detectTapGestures { click() } }
+            .padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        GlyphIcon(glyph, tint)
+        Spacer(Modifier.height(3.dp))
+        BasicText(label, style = Dp.small.copy(color = tint))
+    }
+}
+
+@Composable
+fun Checker(modifier: Modifier) {
+    Canvas(modifier) {
+        val s = 6.dp.toPx()
+        drawRect(Color(0xFF3A3B42))
+        var y = 0f
+        var row = 0
+        while (y < size.height) {
+            var x = if (row % 2 == 0) 0f else s
+            while (x < size.width) {
+                drawRect(Color(0xFF4A4B53), Offset(x, y), androidx.compose.ui.geometry.Size(s, s))
+                x += 2 * s
+            }
+            y += s
+            row++
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------- brushes
+
+private const val MIN_SIZE = 1f
+private const val MAX_SIZE = 500f
+private fun sizeToSlider(s: Float) = (ln(s / MIN_SIZE) / ln(MAX_SIZE / MIN_SIZE)).coerceIn(0f, 1f)
+private fun sliderToSize(v: Float) = MIN_SIZE * exp(v * ln(MAX_SIZE / MIN_SIZE))
+fun pct(v: Float) = "${(v * 100).roundToInt()}%"
+
+@Composable
+fun BrushPanel(vm: CanvasViewModel) {
+    val tool by vm.tool.collectAsState()
+    val brush by vm.brush.collectAsState()
+    val eraser by vm.eraser.collectAsState()
+    val brushId by vm.brushPresetId.collectAsState()
+    val eraserId by vm.eraserPresetId.collectAsState()
+    vm.libraryVersion.collectAsState().value  // recompose when the library changes
+    val isEraser = tool == Tool.Eraser
+    val s = if (isEraser) eraser else brush
+    val presetId = if (isEraser) eraserId else brushId
+    var tab by remember { mutableStateOf(0) }
+    val preset = vm.library.find(presetId)
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                BasicText(if (isEraser) "Borracha" else "Pincel", style = Dp.title)
+                BasicText(preset?.name ?: "Personalizado", style = Dp.small)
+            }
+            Segmented(listOf("Biblioteca", "Ajustes"), tab, { tab = it }, Modifier.width(190.dp))
+        }
+        if (tab == 0) {
+            var cat by remember { mutableStateOf(preset?.category ?: BrushLibrary.CAT_INK) }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                BrushLibrary.categories.forEach { c ->
+                    Chip(c, selected = c == cat) { cat = c }
+                }
+            }
+            val list = vm.library.all.filter { it.category == cat }
+            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (list.isEmpty()) BasicText("Ajuste um pincel e toque em \"Salvar como novo\" para ele aparecer aqui.", style = Dp.small, modifier = Modifier.padding(8.dp))
+                list.forEach { p ->
+                    Row(
+                        Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(14.dp))
+                            .background(if (p.id == presetId) Dp.AccentSoft else Color.Transparent)
+                            .pointerInput(p.id) { detectTapGestures { vm.applyPreset(p) } }
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StrokePreview(p.settings, Modifier.width(96.dp).height(36.dp))
+                        Spacer(Modifier.width(12.dp))
+                        BasicText(p.name, style = Dp.label, modifier = Modifier.weight(1f))
+                        if (p.custom) Box(Modifier.size(36.dp).pointerInput(p.id) { detectTapGestures { vm.deleteCustomBrush(p.id) } }, contentAlignment = Alignment.Center) {
+                            GlyphIcon(Glyph.Trash, Dp.TextMuted)
+                        }
+                    }
+                }
+            }
+        } else {
+            BrushSettingsEditor(s, isEraser) { f -> vm.updateCurrent(f) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallButton("Salvar como novo", Modifier.weight(1f)) { vm.saveCurrentAsNewBrush() }
+                if (preset?.custom == true) SmallButton("Atualizar", Modifier.weight(1f)) { vm.updateCustomBrush() }
+                else SmallButton("Restaurar", Modifier.weight(1f), enabled = preset != null && preset.settings != s) { vm.resetToPreset() }
+            }
+        }
+    }
+}
+
+/** Approximation of the brush look for the library list (size, softness, flatness, scatter). */
+@Composable
+private fun StrokePreview(s: BrushSettings, modifier: Modifier) {
+    Canvas(modifier) {
+        val n = 28
+        val maxR = size.height * 0.42f
+        val r = (s.size / 60f).coerceIn(0.08f, 1f) * maxR
+        for (i in 0 until n) {
+            val t = i / (n - 1f)
+            val x = size.width * (0.08f + 0.84f * t)
+            val y = size.height / 2 + kotlin.math.sin(t * 6.28f) * size.height * 0.18f
+            val pressure = kotlin.math.sin(t * 3.14f).coerceAtLeast(0.15f)
+            val rr = r * (1 - s.pressureSize + s.pressureSize * pressure)
+            val alpha = (s.opacity * (1 - s.pressureOpacity + s.pressureOpacity * pressure) * (0.35f + 0.65f * s.hardness)).coerceIn(0.05f, 1f)
+            val jitter = if (s.scatter > 0) ((i * 7919 % 13) / 13f - 0.5f) * s.scatter * rr * 2 else 0f
+            drawCircle(Dp.Text.copy(alpha = alpha * (if (s.grain > 0) 0.75f else 1f)), rr.coerceAtLeast(0.8f), Offset(x + jitter, y - jitter))
+        }
+    }
+}
+
+@Composable
+fun BrushSettingsEditor(s: BrushSettings, isEraser: Boolean, onChange: ((BrushSettings) -> BrushSettings) -> Unit) {
+    Column(
+        Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        PillSlider("Tamanho", sizeToSlider(s.size), "${s.size.roundToInt()} px", { v -> onChange { it.copy(size = sliderToSize(v)) } })
+        PillSlider("Opacidade", s.opacity, pct(s.opacity), { v -> onChange { it.copy(opacity = v.coerceAtLeast(0.01f)) } })
+        PillSlider("Fluxo", s.flow, pct(s.flow), { v -> onChange { it.copy(flow = v.coerceAtLeast(0.01f)) } })
+        PillSlider("Dureza", s.hardness, pct(s.hardness), { v -> onChange { it.copy(hardness = v) } })
+        PillSlider("Estabilização", s.stabilization, pct(s.stabilization), { v -> onChange { it.copy(stabilization = v) } })
+        PillSlider("Espaçamento", (s.spacing - 0.02f) / 1.98f, pct(s.spacing), { v -> onChange { it.copy(spacing = 0.02f + v * 1.98f) } })
+        SectionLabel("Caneta")
+        PillSlider("Pressão → tamanho", s.pressureSize, pct(s.pressureSize), { v -> onChange { it.copy(pressureSize = v) } })
+        if (!isEraser) PillSlider("Pressão → opacidade", s.pressureOpacity, pct(s.pressureOpacity), { v -> onChange { it.copy(pressureOpacity = v) } })
+        PillSlider("Inclinação → forma", s.tiltRoundness, pct(s.tiltRoundness), { v -> onChange { it.copy(tiltRoundness = v) } })
+        PillSlider(
+            "Velocidade → tamanho", (s.velocitySize + 1f) / 2f,
+            when {
+                s.velocitySize > 0.02f -> "afina ${pct(s.velocitySize)}"
+                s.velocitySize < -0.02f -> "engrossa ${pct(-s.velocitySize)}"
+                else -> "desligado"
+            },
+            { v -> onChange { it.copy(velocitySize = (v * 2f - 1f).let { x -> if (kotlin.math.abs(x) < 0.04f) 0f else x }) } },
+        )
+        SectionLabel("Forma")
+        PillSlider("Redondeza", s.roundness, pct(s.roundness), { v -> onChange { it.copy(roundness = v.coerceAtLeast(0.05f)) } })
+        PillSlider("Ângulo", s.angle / 180f, "${s.angle.roundToInt()}°", { v -> onChange { it.copy(angle = v * 180f) } })
+        SectionLabel("Textura e variação")
+        PillSlider("Grão do papel", s.grain, pct(s.grain), { v -> onChange { it.copy(grain = v) } })
+        PillSlider("Escala do grão", (s.grainScale - 0.25f) / 3.75f, "${"%.2f".format(s.grainScale)}×", { v -> onChange { it.copy(grainScale = 0.25f + v * 3.75f) } })
+        PillSlider("Dispersão", s.scatter / 10f, "%.1f".format(s.scatter), { v -> onChange { it.copy(scatter = v * 10f) } })
+        PillSlider("Variação de tamanho", s.sizeJitter, pct(s.sizeJitter), { v -> onChange { it.copy(sizeJitter = v) } })
+        PillSlider("Variação de opacidade", s.opacityJitter, pct(s.opacityJitter), { v -> onChange { it.copy(opacityJitter = v) } })
+        PillSlider("Variação de ângulo", s.angleJitter, pct(s.angleJitter), { v -> onChange { it.copy(angleJitter = v) } })
+        PillSlider("Carimbos por passo", (s.dabsPerStep - 1) / 15f, "${s.dabsPerStep}", { v -> onChange { it.copy(dabsPerStep = 1 + (v * 15f).roundToInt()) } })
+    }
+}
+
+@Composable
+fun SectionLabel(text: String) {
+    BasicText(text, style = Dp.small, modifier = Modifier.padding(top = 4.dp, start = 4.dp))
+}
+
+@Composable
+fun SmallButton(label: String, modifier: Modifier = Modifier, enabled: Boolean = true, accent: Boolean = false, onClick: () -> Unit) {
+    val click by rememberUpdatedState(onClick)
+    Box(
+        modifier.height(40.dp).clip(RoundedCornerShape(12.dp))
+            .background(if (accent && enabled) Dp.Accent else Dp.Track)
+            .pointerInput(enabled) { if (enabled) detectTapGestures { click() } },
+        contentAlignment = Alignment.Center,
+    ) {
+        BasicText(label, style = Dp.label.copy(color = when { !enabled -> Dp.TextDisabled; accent -> Color.White; else -> Dp.Text }))
+    }
+}
+
+@Composable
+fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
+    val click by rememberUpdatedState(onClick)
+    Box(
+        Modifier.clip(RoundedCornerShape(10.dp))
+            .background(if (selected) Dp.AccentSoft else Dp.Track)
+            .pointerInput(Unit) { detectTapGestures { click() } }
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+    ) { BasicText(text, style = Dp.small.copy(color = if (selected) Dp.Accent else Dp.Text)) }
+}
+
+// ---------------------------------------------------------------------------- colour
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ColorPanel(vm: CanvasViewModel, onPick: () -> Unit) {
+    val hsv by vm.color.collectAsState()
+    val history by vm.colorHistory.collectAsState()
+    val palette by vm.palette.collectAsState()
+    val rgb = hsv.rgb
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(Color(rgb.toArgb())).border(1.dp, Dp.Hairline, RoundedCornerShape(12.dp)))
+            Spacer(Modifier.width(10.dp))
+            HexField(rgb) { vm.setColorRgb(it) }
+            Spacer(Modifier.weight(1f))
+            Box(Modifier.size(40.dp).clip(CircleShape).background(Dp.Track).pointerInput(Unit) { detectTapGestures { onPick() } }, contentAlignment = Alignment.Center) {
+                GlyphIcon(Glyph.Picker, Dp.Text)
+            }
+        }
+        SatValSquare(hsv) { s, v -> vm.setColor(hsv.copy(s = s, v = v)) }
+        val hues = (0..6).map { Color(Rgb.fromHsv(it * 60f, 1f, 1f).toArgb()) }
+        PillSlider("Matiz", hsv.h / 360f, "${hsv.h.roundToInt()}°", { v -> vm.setColor(hsv.copy(h = v * 360f)) }, track = Brush.horizontalGradient(hues))
+        BasicText("RGB ${(rgb.r * 255).roundToInt()}, ${(rgb.g * 255).roundToInt()}, ${(rgb.b * 255).roundToInt()}   ·   HSB ${hsv.h.roundToInt()}°, ${pct(hsv.s)}, ${pct(hsv.v)}", style = Dp.small)
+
+        SectionLabel("Harmonias")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            HarmonyGroup("Complementar", listOf(hsv.h + 180f), hsv) { vm.setColor(it) }
+            HarmonyGroup("Análogas", listOf(hsv.h - 30f, hsv.h + 30f), hsv) { vm.setColor(it) }
+            HarmonyGroup("Tríade", listOf(hsv.h + 120f, hsv.h + 240f), hsv) { vm.setColor(it) }
+        }
+        if (history.isNotEmpty()) {
+            SectionLabel("Recentes")
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                history.forEach { c -> Swatch(c, onTap = { vm.setColorRgb(Rgb.fromArgb(c)) }) }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SectionLabel("Paleta")
+            Spacer(Modifier.weight(1f))
+            BasicText("segure para remover", style = Dp.small.copy(color = Dp.TextDisabled))
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            palette.forEach { c -> Swatch(c, onTap = { vm.setColorRgb(Rgb.fromArgb(c)) }, onLongPress = { vm.removeFromPalette(c) }) }
+            Box(Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)).border(1.dp, Dp.Hairline, RoundedCornerShape(9.dp))
+                .pointerInput(Unit) { detectTapGestures { vm.addToPalette() } }, contentAlignment = Alignment.Center) {
+                GlyphIcon(Glyph.Plus, Dp.TextMuted, Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun HarmonyGroup(label: String, hues: List<Float>, base: Hsv, onPick: (Hsv) -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            hues.forEach { h ->
+                val c = base.copy(h = ((h % 360f) + 360f) % 360f)
+                Swatch(c.rgb.toArgb(), size = 28, onTap = { onPick(c) })
+            }
+        }
+        BasicText(label, style = Dp.small.copy(color = Dp.TextDisabled))
+    }
+}
+
+@Composable
+private fun Swatch(argb: Int, size: Int = 32, onTap: () -> Unit, onLongPress: (() -> Unit)? = null) {
+    val tap by rememberUpdatedState(onTap)
+    val long by rememberUpdatedState(onLongPress)
+    Box(
+        Modifier.size(size.dp).clip(RoundedCornerShape(9.dp)).background(Color(argb))
+            .border(1.dp, Dp.Hairline, RoundedCornerShape(9.dp))
+            .pointerInput(argb) { detectTapGestures(onTap = { tap() }, onLongPress = { long?.invoke() }) },
+    )
+}
+
+@Composable
+private fun SatValSquare(hsv: Hsv, onChange: (Float, Float) -> Unit) {
+    val change by rememberUpdatedState(onChange)
+    val pure = Color(Rgb.fromHsv(hsv.h, 1f, 1f).toArgb())
+    Box(
+        Modifier.fillMaxWidth().aspectRatio(1.9f).clip(RoundedCornerShape(14.dp))
+            .pointerInput(Unit) {
+                fun set(o: Offset) = change((o.x / size.width).coerceIn(0f, 1f), 1f - (o.y / size.height).coerceIn(0f, 1f))
+                detectTapGestures { set(it) }
+            }
+            .pointerInput(Unit) {
+                fun set(o: Offset) = change((o.x / size.width).coerceIn(0f, 1f), 1f - (o.y / size.height).coerceIn(0f, 1f))
+                detectDragGestures(onDragStart = { set(it) }) { c, _ -> c.consume(); set(c.position) }
+            },
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawRect(Brush.horizontalGradient(listOf(Color.White, pure)))
+            drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black)))
+            val c = Offset(hsv.s * size.width, (1 - hsv.v) * size.height)
+            drawCircle(Color.Black.copy(alpha = 0.4f), 11.dp.toPx(), c, style = Stroke(4.dp.toPx()))
+            drawCircle(Color.White, 10.dp.toPx(), c, style = Stroke(2.5.dp.toPx()))
+        }
+    }
+}
+
+@Composable
+private fun HexField(rgb: Rgb, onValid: (Rgb) -> Unit) {
+    var text by remember { mutableStateOf(rgb.hex()) }
+    var editing by remember { mutableStateOf(false) }
+    LaunchedEffect(rgb) { if (!editing) text = rgb.hex() }
+    val valid = Rgb.parseHex(text) != null
+    BasicTextField(
+        value = text,
+        onValueChange = { t ->
+            editing = true
+            text = t.take(7).uppercase()
+            Rgb.parseHex(text)?.let(onValid)
+        },
+        singleLine = true,
+        textStyle = Dp.title.copy(color = if (valid) Dp.Text else Dp.Danger),
+        cursorBrush = SolidColor(Dp.Accent),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { editing = false; text = rgb.hex() }),
+        modifier = Modifier.width(110.dp).clip(RoundedCornerShape(10.dp)).background(Dp.Track).padding(horizontal = 10.dp, vertical = 9.dp),
+    )
+}
+
+// ---------------------------------------------------------------------------- layers
+
+@Composable
+fun LayersPanel(vm: CanvasViewModel, onImport: () -> Unit) {
+    val layers by vm.layers.collectAsState()
+    val thumbs by vm.thumbnails.collectAsState()
+    val state by vm.state.collectAsState()
+    var expanded by remember { mutableStateOf<Int?>(null) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                BasicText("Camadas", style = Dp.title)
+                BasicText("${layers.size} de 100", style = Dp.small)
+            }
+            ToolButton(Glyph.Image, onImport)
+            ToolButton(Glyph.Plus, { vm.newLayer() }, enabled = layers.size < 100)
+        }
+        Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            layers.forEachIndexed { i, l ->
+                LayerRow(l, thumbs[l.id], expanded == l.id,
+                    onTap = { vm.selectLayer(l.id) },
+                    onEye = { vm.setLayerVisible(l.id, !l.visible) },
+                    onMore = { expanded = if (expanded == l.id) null else l.id; vm.selectLayer(l.id) })
+                if (expanded == l.id) LayerOptions(vm, l, isTop = i == 0, isBottom = i == layers.size - 1, paintingMask = state.paintingMask)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LayerRow(l: LayerInfo, thumb: ImageBitmap?, expanded: Boolean, onTap: () -> Unit, onEye: () -> Unit, onMore: () -> Unit) {
+    val tap by rememberUpdatedState(onTap)
+    Row(
+        Modifier.fillMaxWidth().height(60.dp).clip(RoundedCornerShape(14.dp))
+            .background(if (l.active) Dp.AccentSoft else Color.Transparent)
+            .pointerInput(l.id) { detectTapGestures { tap() } }
+            .padding(start = if (l.clipped) 22.dp else 8.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (l.clipped) GlyphIcon(Glyph.Clip, Dp.TextMuted, Modifier.size(16.dp))
+        Box(Modifier.size(46.dp).clip(RoundedCornerShape(8.dp)).border(1.dp, Dp.Hairline, RoundedCornerShape(8.dp))) {
+            Checker(Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.06f)))
+            if (thumb != null) Image(thumb, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            BasicText(l.name, style = Dp.label.copy(color = if (l.visible) Dp.Text else Dp.TextMuted), maxLines = 1)
+            val info = buildList {
+                if (l.blend != BlendMode.Normal) add(l.blend.label)
+                if (l.opacity < 0.999f) add(pct(l.opacity))
+                if (l.hasMask) add("máscara")
+                if (l.alphaLock) add("transparência bloqueada")
+            }.joinToString(" · ")
+            if (info.isNotEmpty()) BasicText(info, style = Dp.small, maxLines = 1)
+        }
+        Box(Modifier.size(40.dp).pointerInput(l.id) { detectTapGestures { onEye() } }, contentAlignment = Alignment.Center) {
+            GlyphIcon(if (l.visible) Glyph.Eye else Glyph.EyeOff, if (l.visible) Dp.Text else Dp.TextMuted)
+        }
+        Box(Modifier.size(40.dp).pointerInput(l.id) { detectTapGestures { onMore() } }, contentAlignment = Alignment.Center) {
+            GlyphIcon(Glyph.More, if (expanded) Dp.Accent else Dp.Text)
+        }
+    }
+}
+
+@Composable
+private fun LayerOptions(vm: CanvasViewModel, l: LayerInfo, isTop: Boolean, isBottom: Boolean, paintingMask: Boolean) {
+    var renaming by remember(l.id) { mutableStateOf(false) }
+    var name by remember(l.id) { mutableStateOf(l.name) }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Dp.Track).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (renaming) {
+            BasicTextField(
+                value = name, onValueChange = { name = it.take(64) }, singleLine = true,
+                textStyle = Dp.label, cursorBrush = SolidColor(Dp.Accent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { vm.renameLayer(l.id, name); renaming = false }),
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Dp.SurfaceRaised).padding(12.dp),
+            )
+        }
+        PillSlider("Opacidade", l.opacity, pct(l.opacity), { v -> vm.setLayerOpacity(l.id, v) })
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            BlendMode.entries.forEach { m -> Chip(m.label, selected = l.blend == m) { vm.setLayerBlend(l.id, m) } }
+        }
+        ToggleRow("Bloquear transparência", l.alphaLock) { vm.setLayerAlphaLock(l.id, it) }
+        if (!isBottom) ToggleRow("Máscara de recorte (usar camada de baixo)", l.clipped) { vm.setLayerClipped(l.id, it) }
+        if (l.hasMask) {
+            ToggleRow("Pintar na máscara", paintingMask && l.active) { vm.setPaintMask(it) }
+            BasicText("Na máscara, preto esconde e branco revela; a borracha revela.", style = Dp.small, modifier = Modifier.padding(start = 4.dp))
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            IconAction(Glyph.Check, "Renomear") { if (renaming) { vm.renameLayer(l.id, name); renaming = false } else { name = l.name; renaming = true } }
+            IconAction(Glyph.Copy, "Duplicar") { vm.duplicateLayer(l.id) }
+            IconAction(Glyph.Merge, "Mesclar", enabled = !isBottom) { vm.mergeDown(l.id) }
+            IconAction(Glyph.Up, "Subir", enabled = !isTop) { vm.moveLayer(l.id, up = true) }
+            IconAction(Glyph.Down, "Descer", enabled = !isBottom) { vm.moveLayer(l.id, up = false) }
+            if (l.hasMask) {
+                IconAction(Glyph.Mask, "Aplicar") { vm.applyMask(l.id) }
+                IconAction(Glyph.Close, "Sem másc.") { vm.deleteMask(l.id) }
+            } else {
+                IconAction(Glyph.Mask, "Máscara") { vm.addMask(l.id) }
+            }
+            IconAction(Glyph.Eraser, "Limpar") { vm.clearLayer(l.id) }
+            IconAction(Glyph.Trash, "Excluir", danger = true) { vm.deleteLayer(l.id) }
+        }
+    }
+}

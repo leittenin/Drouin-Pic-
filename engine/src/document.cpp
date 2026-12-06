@@ -1,106 +1,32 @@
-#include "drouin/document.h"
+// Document core: layers, structural edits, history, snapshots.
+#include "document_internal.h"
 
-#include <algorithm>
-#include <cmath>
 #include <cstring>
-#include <deque>
-#include <unordered_map>
+#include <unordered_set>
 
 namespace drouin {
 
-namespace {
-
-// Dab falloff indexed by squared normalized distance (t^2 in [0,1)), so the inner
-// loop needs no sqrt. 1024 steps are far below what 8-bit output can resolve.
-struct FalloffLut {
-    static constexpr int N = 1024;
-    float v[N + 1];
-    void build(float hardness) {
-        for (int i = 0; i <= N; ++i) v[i] = dabFalloff(std::sqrt(float(i) / N), hardness);
-        v[N] = 0;
-    }
-    float at(float t2) const { return t2 >= 1.0f ? 0.0f : v[int(t2 * N)]; }
-};
-
-// 4x4 ordered dither thresholds in (0,1). Used only where coverage is partial, so
-// soft and transparent strokes don't band, while solid colour stays exact.
-constexpr float kBayer[16] = {
-    0.5f / 16, 8.5f / 16, 2.5f / 16, 10.5f / 16, 12.5f / 16, 4.5f / 16, 14.5f / 16, 6.5f / 16,
-    3.5f / 16, 11.5f / 16, 1.5f / 16, 9.5f / 16, 15.5f / 16, 7.5f / 16, 13.5f / 16, 5.5f / 16};
-
-// Geometry of one dab, shared by the real stroke and the prediction overlay.
-struct DabShape {
-    float cx, cy, R, invR2, cs, sn, invRound;
-    bool round;
-    int x0, y0, x1, y1;  // canvas pixel bbox, clipped, exclusive max
-    float flow, cap;
-
-    bool init(const Dab& d, int width, int height) {
-        R = d.radius + 0.5f;                         // half a pixel of anti-aliasing
-        float roundness = std::clamp(d.roundness, 0.05f, 1.0f);
-        roundness = std::max(roundness, std::min(1.0f, 0.7f / R));  // keep >= ~1.4px wide
-        round = roundness > 0.999f;
-        cs = std::cos(d.angle);
-        sn = std::sin(d.angle);
-        invRound = 1.0f / roundness;
-        invR2 = 1.0f / (R * R);
-        cx = d.x;
-        cy = d.y;
-        const float r2 = R * roundness;
-        const float hx = round ? R : std::sqrt(R * cs * R * cs + r2 * sn * r2 * sn);
-        const float hy = round ? R : std::sqrt(R * sn * R * sn + r2 * cs * r2 * cs);
-        x0 = std::max(0, int(std::floor(cx - hx)));
-        y0 = std::max(0, int(std::floor(cy - hy)));
-        x1 = std::min(width, int(std::ceil(cx + hx)) + 1);
-        y1 = std::min(height, int(std::ceil(cy + hy)) + 1);
-        cap = clamp01(d.opacityCap);
-        flow = clamp01(d.flow) * (d.radius < 1.0f ? d.radius : 1.0f);
-        return x0 < x1 && y0 < y1 && cap > 0 && flow > 0;
-    }
-
-    // Normalized squared distance of a pixel centre offset (dx, dy) from the dab centre.
-    float t2(float dx, float dy) const {
-        if (round) return (dx * dx + dy * dy) * invR2;
-        const float u = dx * cs + dy * sn;
-        const float v = (-dx * sn + dy * cs) * invRound;
-        return (u * u + v * v) * invR2;
-    }
-
-    // Horizontal pixel span of a row for round dabs; full bbox otherwise.
-    void rowSpan(float dy, int& a, int& b) const {
-        a = x0; b = x1;
-        if (!round) return;
-        const float h2 = R * R - dy * dy;
-        if (h2 <= 0) { a = b = x0; return; }
-        const float h = std::sqrt(h2);
-        a = std::max(x0, int(std::floor(cx - h)));
-        b = std::min(x1, int(std::ceil(cx + h)) + 1);
-    }
-};
-
-inline uint8_t to8(float v, float dither) {
-    v += dither;
-    return uint8_t(v >= 255.0f ? 255.0f : (v <= 0.0f ? 0.0f : v));
+Affine Affine::inverse() const {
+    const float det = a * d - b * c;
+    if (std::fabs(det) < 1e-12f) return {};
+    const float id = 1.0f / det;
+    Affine r;
+    r.a = d * id;
+    r.b = -b * id;
+    r.c = -c * id;
+    r.d = a * id;
+    r.tx = -(r.a * tx + r.c * ty);
+    r.ty = -(r.b * tx + r.d * ty);
+    return r;
 }
 
-}  // namespace
-
-// Per-stroke working state.
-//
-// `coverage` is a 16-bit alpha buffer per touched tile. Dabs build coverage up to the
-// stroke's opacity cap; the visible pixel is then recomputed from the *original* tile
-// and the coverage. That is what makes opacity behave like a real stroke property:
-// overlapping dabs of one stroke never darken past the chosen opacity.
-struct Document::StrokeState {
-    BrushParams brush;
-    uint32_t layerId = 0;
-    FalloffLut lut;
-    std::unique_ptr<StrokeSampler> sampler;
-    std::unordered_map<TileKey, TilePtr, TileKeyHash> originals;       // before the stroke
-    std::unordered_map<TileKey, Tile*, TileKeyHash> working;           // owned by the layer
-    std::unordered_map<TileKey, std::unique_ptr<uint16_t[]>, TileKeyHash> coverage;
-    std::deque<InputSample> recent;                                    // for prediction
-};
+uint8_t Selection::value(int x, int y) const {
+    if (!active) return 255;
+    auto it = tiles.find({x / kTileSize, y / kTileSize});
+    uint8_t v = 0;
+    if (it != tiles.end()) v = it->second->px[((y % kTileSize) * kTileSize + (x % kTileSize)) * 4 + 3];
+    return inverted ? uint8_t(255 - v) : v;
+}
 
 Document::Document(int width, int height, Color background)
     : width_(std::max(1, width)), height_(std::max(1, height)), background_(background) {
@@ -115,311 +41,418 @@ Layer* Document::activeLayer() {
 
 Layer* Document::layerById(uint32_t id) {
     if (id == kOverlayLayerId) return &overlay_;
+    if (id == kFloatingLayerId) return &floating_;
     for (auto& l : layers_)
         if (l->id() == id) return l.get();
     return nullptr;
 }
 
+const Layer* Document::layerById(uint32_t id) const {
+    return const_cast<Document*>(this)->layerById(id);
+}
+
+int Document::layerIndex(uint32_t id) const {
+    for (size_t i = 0; i < layers_.size(); ++i)
+        if (layers_[i]->id() == id) return int(i);
+    return -1;
+}
+
 Layer& Document::addLayer(const std::string& name) {
     layers_.push_back(std::make_unique<Layer>(nextLayerId_++, name));
     activeIndex_ = layers_.size() - 1;
+    ++structureVersion_;
     return *layers_.back();
 }
 
-void Document::beginStroke(const BrushParams& brush) {
-    if (stroke_) endStroke();
-    Layer* layer = activeLayer();
-    if (!layer) return;
-    stroke_ = std::make_unique<StrokeState>();
-    stroke_->brush = brush;
-    stroke_->layerId = layer->id();
-    stroke_->lut.build(brush.hardness);
-    stroke_->sampler = std::make_unique<StrokeSampler>(brush, [this](const Dab& d) { applyDab(d); });
+Channel Document::paintTarget() const {
+    if (layers_.empty()) return Channel::Color;
+    return (paintTarget_ == Channel::Mask && layers_[activeIndex_]->hasMask()) ? Channel::Mask : Channel::Color;
 }
 
-void Document::strokeInput(const InputSample& s) {
-    if (!stroke_) return;
-    stroke_->sampler->add(s);
-    stroke_->recent.push_back(s);
-    if (stroke_->recent.size() > 8) stroke_->recent.pop_front();
+// ---------------------------------------------------------------- state & history
+
+std::shared_ptr<DocState> Document::captureState() const {
+    auto s = std::make_shared<DocState>();
+    s->layers.reserve(layers_.size());
+    for (auto& l : layers_) s->layers.push_back(*l);
+    s->activeIndex = activeIndex_;
+    s->nextLayerId = nextLayerId_;
+    s->selection = sel_;
+    return s;
 }
 
-uint8_t* Document::strokeTile(TileKey k, const uint8_t** original, uint16_t** coverage) {
-    StrokeState& st = *stroke_;
-    auto it = st.working.find(k);
-    if (it == st.working.end()) {
-        Layer* layer = layerById(st.layerId);
-        TilePtr old = layer->tile(k);
-        auto fresh = old ? std::make_shared<Tile>(*old) : std::make_shared<Tile>();
-        Tile* raw = fresh.get();
-        layer->exchange(k, std::move(fresh));
-        st.originals.emplace(k, old);
-        it = st.working.emplace(k, raw).first;
-        auto cov = std::make_unique<uint16_t[]>(kTilePixels);
-        std::memset(cov.get(), 0, kTilePixels * sizeof(uint16_t));
-        st.coverage.emplace(k, std::move(cov));
-    }
-    const TilePtr& orig = st.originals[k];
-    *original = orig ? orig->px.data() : nullptr;
-    *coverage = st.coverage[k].get();
-    return it->second->px.data();
+void Document::markLayerDirty(const Layer& l) {
+    for (auto& kv : l.tiles(Channel::Color)) markDirty(l.id(), kv.first, Channel::Color);
+    for (auto& kv : l.tiles(Channel::Mask)) markDirty(l.id(), kv.first, Channel::Mask);
 }
 
-void Document::applyDab(const Dab& d) {
-    DabShape sh;
-    if (!sh.init(d, width_, height_)) return;
-    const BrushParams& b = stroke_->brush;
-    const FalloffLut& lut = stroke_->lut;
-    const bool erase = b.tool == BlendTool::Erase;
-    const float cr = clamp01(b.color.r) * 255.0f;
-    const float cg = clamp01(b.color.g) * 255.0f;
-    const float cb = clamp01(b.color.b) * 255.0f;
-    const float cap = sh.cap;
-    const uint32_t lid = stroke_->layerId;
-
-    for (int ty = sh.y0 / kTileSize; ty <= (sh.y1 - 1) / kTileSize; ++ty) {
-        for (int tx = sh.x0 / kTileSize; tx <= (sh.x1 - 1) / kTileSize; ++tx) {
-            const TileKey key{tx, ty};
-            const int ox = tx * kTileSize, oy = ty * kTileSize;
-            const int gy0 = std::max(sh.y0, oy), gy1 = std::min(sh.y1, oy + kTileSize);
-            const uint8_t* orig = nullptr;
-            uint16_t* cov = nullptr;
-            uint8_t* dst = nullptr;
-            int rx0 = kTileSize, rx1 = 0, ry0 = kTileSize, ry1 = 0;
-            for (int gy = gy0; gy < gy1; ++gy) {
-                const float dy = (gy + 0.5f) - sh.cy;
-                int a, bb;
-                sh.rowSpan(dy, a, bb);
-                a = std::max(a, ox);
-                bb = std::min(bb, ox + kTileSize);
-                if (a >= bb) continue;
-                const int ly = gy - oy;
-                const float* bayerRow = &kBayer[(gy & 3) * 4];
-                for (int gx = a; gx < bb; ++gx) {
-                    const float m = lut.at(sh.t2((gx + 0.5f) - sh.cx, dy)) * sh.flow;
-                    if (m <= 0) continue;
-                    if (!dst) dst = strokeTile(key, &orig, &cov);  // allocate on first real hit
-                    const int lx = gx - ox;
-                    const int i = ly * kTileSize + lx;
-                    float c = cov[i] * (1.0f / 65535.0f);
-                    if (c >= cap) continue;
-                    c += (cap - c) * m;
-                    cov[i] = uint16_t(c * 65535.0f + 0.5f);
-                    if (lx < rx0) rx0 = lx;
-                    if (lx >= rx1) rx1 = lx + 1;
-                    if (ly < ry0) ry0 = ly;
-                    if (ly >= ry1) ry1 = ly + 1;
-
-                    uint8_t* p = dst + i * 4;
-                    const float inv = 1.0f - c;
-                    const float dth = c < 0.999f ? bayerRow[gx & 3] : 0.5f;
-                    float o0 = 0, o1 = 0, o2 = 0, o3 = 0;
-                    if (orig) {
-                        const uint8_t* q = orig + i * 4;
-                        o0 = q[0]; o1 = q[1]; o2 = q[2]; o3 = q[3];
-                    }
-                    if (erase) {
-                        p[3] = to8(o3 * inv, dth);
-                        p[0] = std::min(p[3], to8(o0 * inv, dth));
-                        p[1] = std::min(p[3], to8(o1 * inv, dth));
-                        p[2] = std::min(p[3], to8(o2 * inv, dth));
-                    } else {
-                        p[3] = to8(255.0f * c + o3 * inv, dth);
-                        p[0] = std::min(p[3], to8(cr * c + o0 * inv, dth));
-                        p[1] = std::min(p[3], to8(cg * c + o1 * inv, dth));
-                        p[2] = std::min(p[3], to8(cb * c + o2 * inv, dth));
-                    }
-                }
+// Marks tiles whose pointers differ between oldState and the current layers.
+void Document::markDiff(const DocState& oldState) {
+    std::unordered_map<uint32_t, const Layer*> old;
+    for (auto& l : oldState.layers) old[l.id()] = &l;
+    for (auto& cur : layers_) {
+        auto it = old.find(cur->id());
+        if (it == old.end()) { markLayerDirty(*cur); continue; }
+        for (Channel ch : {Channel::Color, Channel::Mask}) {
+            const TileMap& a = it->second->tiles(ch);
+            const TileMap& b = cur->tiles(ch);
+            for (auto& kv : b) {
+                auto o = a.find(kv.first);
+                if (o == a.end() || o->second != kv.second) markDirty(cur->id(), kv.first, ch);
             }
-            if (rx0 < rx1) markDirtyRect(lid, key, rx0, ry0, rx1, ry1);
+            for (auto& kv : a)
+                if (!b.count(kv.first)) markDirty(cur->id(), kv.first, ch);
         }
     }
+    ++structureVersion_;
 }
 
-// Prediction dabs: plain "max coverage" into the overlay, colour premultiplied.
-// It only has to look right for a frame or two before real input replaces it.
-void Document::applyOverlayDab(const Dab& d) {
-    DabShape sh;
-    if (!sh.init(d, width_, height_)) return;
-    const BrushParams& b = stroke_->brush;
-    const float cr = clamp01(b.color.r), cg = clamp01(b.color.g), cb = clamp01(b.color.b);
-    for (int ty = sh.y0 / kTileSize; ty <= (sh.y1 - 1) / kTileSize; ++ty) {
-        for (int tx = sh.x0 / kTileSize; tx <= (sh.x1 - 1) / kTileSize; ++tx) {
-            const TileKey key{tx, ty};
-            const int ox = tx * kTileSize, oy = ty * kTileSize;
-            const int gy0 = std::max(sh.y0, oy), gy1 = std::min(sh.y1, oy + kTileSize);
-            TilePtr tile = overlay_.tile(key);
-            if (!tile) {
-                tile = std::make_shared<Tile>();
-                overlay_.exchange(key, tile);
-            }
-            uint8_t* dst = tile->px.data();
-            TileRect r;
-            for (int gy = gy0; gy < gy1; ++gy) {
-                const float dy = (gy + 0.5f) - sh.cy;
-                int a, bb;
-                sh.rowSpan(dy, a, bb);
-                a = std::max(a, ox);
-                bb = std::min(bb, ox + kTileSize);
-                for (int gx = a; gx < bb; ++gx) {
-                    const float m = stroke_->lut.at(sh.t2((gx + 0.5f) - sh.cx, dy)) * sh.flow * sh.cap;
-                    if (m <= 0) continue;
-                    uint8_t* p = dst + ((gy - oy) * kTileSize + (gx - ox)) * 4;
-                    const uint8_t a8 = uint8_t(m * 255.0f + 0.5f);
-                    if (a8 <= p[3]) continue;
-                    p[3] = a8;
-                    p[0] = uint8_t(cr * a8 + 0.5f);
-                    p[1] = uint8_t(cg * a8 + 0.5f);
-                    p[2] = uint8_t(cb * a8 + 0.5f);
-                    r.add(gx - ox, gy - oy, gx - ox + 1, gy - oy + 1);
-                }
-            }
-            if (!r.empty()) {
-                markDirtyRect(kOverlayLayerId, key, r.x0, r.y0, r.x1, r.y1);
-                overlayTouched_.emplace_back(key, r);
-            }
-        }
-    }
+void Document::restoreState(DocState& s) {
+    DocState current;
+    current.layers.reserve(layers_.size());
+    for (auto& l : layers_) current.layers.push_back(std::move(*l));
+    current.activeIndex = activeIndex_;
+    current.nextLayerId = nextLayerId_;
+    current.selection = std::move(sel_);
+
+    layers_.clear();
+    for (auto& l : s.layers) layers_.push_back(std::make_unique<Layer>(std::move(l)));
+    activeIndex_ = std::min(s.activeIndex, layers_.empty() ? size_t(0) : layers_.size() - 1);
+    nextLayerId_ = s.nextLayerId;
+    sel_ = std::move(s.selection);
+    ++selectionVersion_;
+
+    s = std::move(current);
+    markDiff(s);
 }
 
-void Document::clearPrediction() {
-    for (auto& [key, r] : overlayTouched_) {
-        TilePtr t = overlay_.tile(key);
-        if (!t) continue;
-        for (int y = r.y0; y < r.y1; ++y)
-            std::memset(t->px.data() + (y * kTileSize + r.x0) * 4, 0, size_t(r.x1 - r.x0) * 4);
-        markDirtyRect(kOverlayLayerId, key, r.x0, r.y0, r.x1, r.y1);
-    }
-    overlayTouched_.clear();
-    overlayTarget_ = 0;
-}
-
-void Document::updatePrediction(float horizonMs) {
-    clearPrediction();
-    if (!stroke_ || horizonMs <= 0 || stroke_->brush.tool == BlendTool::Erase) return;
-    const auto& rec = stroke_->recent;
-    if (rec.size() < 3) return;
-    // Velocity over the last ~8+ ms (single-sample deltas are too noisy).
-    const InputSample& last = rec.back();
-    const InputSample* ref = nullptr;
-    for (auto it = rec.rbegin() + 1; it != rec.rend(); ++it) {
-        ref = &*it;
-        if (last.timeMs - it->timeMs >= 8.0) break;
-    }
-    const double dt = last.timeMs - ref->timeMs;
-    if (dt <= 0.5) return;
-    const Vec2 v((last.x - ref->x) / float(dt), (last.y - ref->y) / float(dt));
-    Vec2 step = v * horizonMs;
-    const float maxDist = std::max(8.0f, stroke_->brush.size * 2.0f);
-    const float len = step.length();
-    if (len < 0.5f) return;
-    if (len > maxDist) step = step * (maxDist / len);
-
-    StrokeSampler ghost = *stroke_->sampler;  // continue from the current stroke state
-    ghost.setSink([this](const Dab& d) { applyOverlayDab(d); });
-    for (int i = 1; i <= 2; ++i) {
-        InputSample s = last;
-        s.x = last.x + step.x * (i / 2.0f);
-        s.y = last.y + step.y * (i / 2.0f);
-        s.timeMs = last.timeMs + horizonMs * (i / 2.0f);
-        ghost.add(s);
-    }
-    ghost.finish();
-    overlayTarget_ = overlayTouched_.empty() ? 0 : stroke_->layerId;
-}
-
-void Document::endStroke() {
-    if (!stroke_) return;
-    clearPrediction();
-    stroke_->sampler->finish();
-    Layer* layer = layerById(stroke_->layerId);
-    HistoryEntry entry;
-    entry.layerId = stroke_->layerId;
-    entry.label = stroke_->brush.tool == BlendTool::Erase ? "Borracha" : "Pincel";
-    for (auto& kv : stroke_->originals) {
-        // Keep the layer sparse: a tile erased to nothing is dropped.
-        TilePtr now = layer->tile(kv.first);
-        if (now && now->isEmpty()) {
-            layer->exchange(kv.first, nullptr);
-            markDirty(stroke_->layerId, kv.first);
-        }
-        entry.tiles.emplace_back(kv.first, kv.second);
-    }
-    stroke_.reset();
-    if (!entry.tiles.empty()) history_.push(std::move(entry));
-}
-
-void Document::cancelStroke() {
-    if (!stroke_) return;
-    clearPrediction();
-    Layer* layer = layerById(stroke_->layerId);
-    for (auto& kv : stroke_->originals) {
-        layer->exchange(kv.first, kv.second);
-        markDirty(stroke_->layerId, kv.first);
-    }
-    stroke_.reset();
+void Document::pushState(std::shared_ptr<DocState> before, const std::string& label, const std::string& coalesce) {
+    HistoryEntry e;
+    e.kind = HistoryEntry::Kind::State;
+    e.state = std::move(before);
+    e.label = label;
+    e.coalesceKey = coalesce;
+    history_.push(std::move(e));
 }
 
 void swapEntryTiles(Document& doc, HistoryEntry& e, Layer* layer) {
     for (auto& kv : e.tiles) {
-        kv.second = layer->exchange(kv.first, kv.second);
-        doc.markDirty(e.layerId, kv.first);
+        kv.second = layer->exchange(kv.first, kv.second, e.channel);
+        doc.markDirty(e.layerId, kv.first, e.channel);
     }
 }
 
 bool Document::undo() {
     if (stroke_) endStroke();
+    if (xform_) { cancelTransform(); return true; }
     if (!history_.canUndo()) return false;
     HistoryEntry e = history_.popUndo();
-    if (Layer* layer = layerById(e.layerId)) swapEntryTiles(*this, e, layer);
+    if (e.kind == HistoryEntry::Kind::State) restoreState(*e.state);
+    else if (Layer* layer = layerById(e.layerId)) swapEntryTiles(*this, e, layer);
     history_.pushRedo(std::move(e));
     return true;
 }
 
 bool Document::redo() {
     if (stroke_) endStroke();
+    if (xform_) return false;
     if (!history_.canRedo()) return false;
     HistoryEntry e = history_.popRedo();
-    if (Layer* layer = layerById(e.layerId)) swapEntryTiles(*this, e, layer);
+    if (e.kind == HistoryEntry::Kind::State) restoreState(*e.state);
+    else if (Layer* layer = layerById(e.layerId)) swapEntryTiles(*this, e, layer);
     history_.pushUndoKeepRedo(std::move(e));
     return true;
 }
 
+// ---------------------------------------------------------------- layer edits
+
+void Document::setActiveLayer(uint32_t id) {
+    const int i = layerIndex(id);
+    if (i >= 0 && !stroke_ && !xform_) activeIndex_ = size_t(i);
+}
+
+uint32_t Document::newLayer() {
+    if (layers_.size() >= kMaxLayers || stroke_ || xform_) return 0;
+    auto before = captureState();
+    const uint32_t newId = nextLayerId_++;
+    auto layer = std::make_unique<Layer>(newId, "Camada " + std::to_string(newId));
+    const uint32_t id = layer->id();
+    layers_.insert(layers_.begin() + long(activeIndex_) + 1, std::move(layer));
+    ++activeIndex_;
+    ++structureVersion_;
+    pushState(before, "Nova camada");
+    return id;
+}
+
+bool Document::deleteLayer(uint32_t id) {
+    const int i = layerIndex(id);
+    if (i < 0 || layers_.size() <= 1 || stroke_ || xform_) return false;
+    auto before = captureState();
+    layers_.erase(layers_.begin() + i);
+    // Deleting the active layer selects the one below it (or the new bottom).
+    if (int(activeIndex_) > i || (int(activeIndex_) == i && i > 0)) --activeIndex_;
+    activeIndex_ = std::min(activeIndex_, layers_.size() - 1);
+    // A layer that now sits at the bottom can't be clipped.
+    if (layers_[0]->clipped()) layers_[0]->setClipped(false);
+    ++structureVersion_;
+    pushState(before, "Excluir camada");
+    return true;
+}
+
+uint32_t Document::duplicateLayer(uint32_t id) {
+    const int i = layerIndex(id);
+    if (i < 0 || layers_.size() >= kMaxLayers || stroke_ || xform_) return 0;
+    auto before = captureState();
+    Layer copy = *layers_[i];  // shares tiles: no pixels are copied
+    Layer dup(nextLayerId_++, layers_[i]->name() + " cópia");
+    dup.setOpacity(copy.opacity());
+    dup.setVisible(copy.visible());
+    dup.setBlend(copy.blend());
+    dup.setAlphaLocked(copy.alphaLocked());
+    dup.setClipped(copy.clipped());
+    dup.setHasMask(copy.hasMask());
+    for (auto& kv : copy.tiles(Channel::Color)) dup.exchange(kv.first, kv.second, Channel::Color);
+    for (auto& kv : copy.tiles(Channel::Mask)) dup.exchange(kv.first, kv.second, Channel::Mask);
+    const uint32_t newId = dup.id();
+    layers_.insert(layers_.begin() + i + 1, std::make_unique<Layer>(std::move(dup)));
+    activeIndex_ = size_t(i + 1);
+    markLayerDirty(*layers_[i + 1]);
+    ++structureVersion_;
+    pushState(before, "Duplicar camada");
+    return newId;
+}
+
+bool Document::moveLayer(uint32_t id, int toIndex) {
+    const int i = layerIndex(id);
+    toIndex = std::clamp(toIndex, 0, int(layers_.size()) - 1);
+    if (i < 0 || i == toIndex || stroke_ || xform_) return false;
+    auto before = captureState();
+    const uint32_t activeId = activeLayerId();
+    auto layer = std::move(layers_[i]);
+    layers_.erase(layers_.begin() + i);
+    layers_.insert(layers_.begin() + toIndex, std::move(layer));
+    if (layers_[0]->clipped()) layers_[0]->setClipped(false);  // nothing below to clip to
+    activeIndex_ = size_t(layerIndex(activeId));
+    ++structureVersion_;
+    pushState(before, "Mover camada");
+    return true;
+}
+
+bool Document::clearLayer(uint32_t id) {
+    Layer* l = layerById(id);
+    if (!l || layerIndex(id) < 0 || stroke_ || xform_ || l->tileCount() == 0) return false;
+    auto before = captureState();
+    markLayerDirty(*l);
+    l->clearPixels();
+    pushState(before, "Limpar camada");
+    return true;
+}
+
+void Document::setLayerName(uint32_t id, const std::string& name) {
+    Layer* l = layerById(id);
+    if (!l || layerIndex(id) < 0 || l->name() == name) return;
+    auto before = captureState();
+    l->setName(name);
+    pushState(before, "Renomear camada");
+}
+
+void Document::setLayerOpacity(uint32_t id, float o) {
+    Layer* l = layerById(id);
+    if (!l || layerIndex(id) < 0 || l->opacity() == clamp01(o)) return;
+    auto before = captureState();
+    l->setOpacity(o);
+    pushState(before, "Opacidade", "opacity:" + std::to_string(id));
+}
+
+void Document::setLayerVisible(uint32_t id, bool v) {
+    Layer* l = layerById(id);
+    if (!l || layerIndex(id) < 0 || l->visible() == v) return;
+    auto before = captureState();
+    l->setVisible(v);
+    pushState(before, v ? "Mostrar camada" : "Ocultar camada");
+}
+
+void Document::setLayerBlend(uint32_t id, BlendMode m) {
+    Layer* l = layerById(id);
+    if (!l || layerIndex(id) < 0 || l->blend() == m) return;
+    auto before = captureState();
+    l->setBlend(m);
+    pushState(before, "Modo de mesclagem");
+}
+
+void Document::setLayerAlphaLock(uint32_t id, bool v) {
+    Layer* l = layerById(id);
+    if (!l || layerIndex(id) < 0 || l->alphaLocked() == v) return;
+    auto before = captureState();
+    l->setAlphaLocked(v);
+    pushState(before, "Bloquear transparência");
+}
+
+void Document::setLayerClipped(uint32_t id, bool v) {
+    Layer* l = layerById(id);
+    const int i = layerIndex(id);
+    if (!l || i < 0 || l->clipped() == v) return;
+    if (v && i == 0) return;  // the bottom layer has nothing to clip to
+    auto before = captureState();
+    l->setClipped(v);
+    pushState(before, "Máscara de recorte");
+}
+
+bool Document::addMask(uint32_t id) {
+    Layer* l = layerById(id);
+    if (!l || layerIndex(id) < 0 || l->hasMask() || stroke_ || xform_) return false;
+    auto before = captureState();
+    l->setHasMask(true);  // empty mask = fully visible
+    ++structureVersion_;
+    pushState(before, "Adicionar máscara");
+    return true;
+}
+
+bool Document::deleteMask(uint32_t id) {
+    Layer* l = layerById(id);
+    if (!l || layerIndex(id) < 0 || !l->hasMask() || stroke_ || xform_) return false;
+    auto before = captureState();
+    for (auto& kv : l->tiles(Channel::Mask)) markDirty(id, kv.first, Channel::Mask);
+    l->setHasMask(false);
+    ++structureVersion_;
+    pushState(before, "Excluir máscara");
+    return true;
+}
+
+bool Document::applyMask(uint32_t id) {
+    Layer* l = layerById(id);
+    if (!l || layerIndex(id) < 0 || !l->hasMask() || stroke_ || xform_) return false;
+    auto before = captureState();
+    std::vector<TileKey> keys;
+    for (auto& kv : l->tiles(Channel::Color)) keys.push_back(kv.first);
+    for (const TileKey& k : keys) {
+        TilePtr m = l->tile(k, Channel::Mask);
+        if (!m) continue;  // fully visible
+        auto t = std::make_shared<Tile>(*l->tile(k));
+        for (int i = 0; i < kTilePixels; ++i) {
+            const int mv = m->px[i * 4 + 3];
+            for (int c = 0; c < 4; ++c) t->px[i * 4 + c] = uint8_t((t->px[i * 4 + c] * mv + 127) / 255);
+        }
+        l->exchange(k, t->isEmpty() ? nullptr : t);
+        markDirty(id, k);
+    }
+    for (auto& kv : l->tiles(Channel::Mask)) markDirty(id, kv.first, Channel::Mask);
+    l->setHasMask(false);
+    ++structureVersion_;
+    pushState(before, "Aplicar máscara");
+    return true;
+}
+
+uint32_t Document::importImage(const uint8_t* rgba, int w, int h, int x0, int y0, const std::string& name) {
+    if (layers_.size() >= kMaxLayers || stroke_ || xform_ || w <= 0 || h <= 0) return 0;
+    auto before = captureState();
+    auto layer = std::make_unique<Layer>(nextLayerId_++, name);
+    const int cx0 = std::max(0, x0), cy0 = std::max(0, y0);
+    const int cx1 = std::min(width_, x0 + w), cy1 = std::min(height_, y0 + h);
+    for (int ty = cy0 / kTileSize; cy1 > cy0 && ty <= (cy1 - 1) / kTileSize; ++ty) {
+        for (int tx = cx0 / kTileSize; cx1 > cx0 && tx <= (cx1 - 1) / kTileSize; ++tx) {
+            auto t = std::make_shared<Tile>();
+            const int ox = tx * kTileSize, oy = ty * kTileSize;
+            for (int gy = std::max(cy0, oy); gy < std::min(cy1, oy + kTileSize); ++gy) {
+                for (int gx = std::max(cx0, ox); gx < std::min(cx1, ox + kTileSize); ++gx) {
+                    const uint8_t* s = rgba + (size_t(gy - y0) * w + (gx - x0)) * 4;
+                    uint8_t* d = &t->px[((gy - oy) * kTileSize + (gx - ox)) * 4];
+                    const int a = s[3];
+                    d[0] = uint8_t((s[0] * a + 127) / 255);
+                    d[1] = uint8_t((s[1] * a + 127) / 255);
+                    d[2] = uint8_t((s[2] * a + 127) / 255);
+                    d[3] = uint8_t(a);
+                }
+            }
+            if (!t->isEmpty()) layer->exchange({tx, ty}, t);
+        }
+    }
+    const uint32_t id = layer->id();
+    markLayerDirty(*layer);
+    layers_.insert(layers_.begin() + long(activeIndex_) + 1, std::move(layer));
+    ++activeIndex_;
+    ++structureVersion_;
+    pushState(before, "Importar imagem");
+    return id;
+}
+
+std::vector<uint32_t> Document::thumbnail(uint32_t layerId, int maxSize, int* outW, int* outH) const {
+    const Layer* l = layerById(layerId);
+    const float scale = float(maxSize) / float(std::max(width_, height_));
+    const int w = std::max(1, int(width_ * scale)), h = std::max(1, int(height_ * scale));
+    *outW = w;
+    *outH = h;
+    std::vector<uint32_t> out(size_t(w) * h, 0);
+    if (!l) return out;
+    for (int y = 0; y < h; ++y) {
+        const int sy = std::min(height_ - 1, int((y + 0.5f) / scale));
+        for (int x = 0; x < w; ++x) {
+            const int sx = std::min(width_ - 1, int((x + 0.5f) / scale));
+            TilePtr t = l->tile({sx / kTileSize, sy / kTileSize});
+            if (!t) continue;
+            const uint8_t* p = &t->px[((sy % kTileSize) * kTileSize + (sx % kTileSize)) * 4];
+            const int a = p[3];
+            if (!a) continue;
+            const int r = std::min(255, p[0] * 255 / a), g = std::min(255, p[1] * 255 / a), b = std::min(255, p[2] * 255 / a);
+            out[size_t(y) * w + x] = (uint32_t(a) << 24) | (uint32_t(r) << 16) | (uint32_t(g) << 8) | uint32_t(b);
+        }
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------- render support
+
 std::vector<DirtyTile> Document::takeDirtyTiles() {
     std::vector<DirtyTile> out;
     out.reserve(dirty_.size());
-    for (auto& [k, r] : dirty_) out.push_back({k.layerId, k.key, r});
+    for (auto& [k, r] : dirty_) out.push_back({k.layerId, k.key, r, k.ch});
     dirty_.clear();
     return out;
 }
 
 void Document::markAllDirty() {
-    for (auto& l : layers_)
-        for (auto& kv : l->tiles()) markDirty(l->id(), kv.first);
+    for (auto& l : layers_) markLayerDirty(*l);
     for (auto& kv : overlay_.tiles()) markDirty(kOverlayLayerId, kv.first);
+    for (auto& kv : floating_.tiles()) markDirty(kFloatingLayerId, kv.first);
 }
+
+// ---------------------------------------------------------------- snapshots
 
 DocumentSnapshot Document::snapshot() const {
     DocumentSnapshot s;
     s.width = width_;
     s.height = height_;
     s.background = background_;
-    s.activeLayerId = layers_.empty() ? 0 : layers_[activeIndex_]->id();
-    for (auto& l : layers_) {
-        DocumentSnapshot::LayerData ld{l->id(), l->name(), l->opacity(), l->visible(), {}};
-        ld.tiles.reserve(l->tileCount());
+    s.activeLayerId = activeLayerId();
+    // While transforming, save the state from before the transform began.
+    std::vector<const Layer*> src;
+    if (xform_) for (auto& l : xform_->before->layers) src.push_back(&l);
+    else for (auto& l : layers_) src.push_back(l.get());
+    for (const Layer* l : src) {
+        DocumentSnapshot::LayerData ld;
+        ld.id = l->id();
+        ld.name = l->name();
+        ld.opacity = l->opacity();
+        ld.visible = l->visible();
+        ld.blend = l->blend();
+        ld.alphaLock = l->alphaLocked();
+        ld.clipped = l->clipped();
+        ld.hasMask = l->hasMask();
         // During a stroke, tiles being painted are still changing: save their
         // pre-stroke version instead, so a save never interrupts or tears a stroke.
-        const bool inStroke = stroke_ && stroke_->layerId == l->id();
-        for (auto& kv : l->tiles()) {
-            if (inStroke) {
-                auto it = stroke_->originals.find(kv.first);
-                if (it != stroke_->originals.end()) {
-                    if (it->second) ld.tiles.emplace_back(kv.first, it->second);
-                    continue;
+        for (Channel ch : {Channel::Color, Channel::Mask}) {
+            auto& outTiles = ch == Channel::Color ? ld.tiles : ld.mask;
+            const bool inStroke = stroke_ && stroke_->layerId == l->id() && stroke_->channel == ch;
+            for (auto& kv : l->tiles(ch)) {
+                if (inStroke) {
+                    auto it = stroke_->originals.find(kv.first);
+                    if (it != stroke_->originals.end()) {
+                        if (it->second) outTiles.emplace_back(kv.first, it->second);
+                        continue;
+                    }
                 }
+                outTiles.emplace_back(kv.first, kv.second);
             }
-            ld.tiles.emplace_back(kv.first, kv.second);
         }
         s.layers.push_back(std::move(ld));
     }
@@ -435,8 +468,15 @@ std::unique_ptr<Document> Document::fromSnapshot(const DocumentSnapshot& s) {
         auto layer = std::make_unique<Layer>(ld.id, ld.name);
         layer->setOpacity(ld.opacity);
         layer->setVisible(ld.visible);
+        layer->setBlend(ld.blend);
+        layer->setAlphaLocked(ld.alphaLock);
+        layer->setClipped(ld.clipped && !doc->layers_.empty());
+        layer->setHasMask(ld.hasMask);
         for (auto& kv : ld.tiles)
-            if (kv.second) layer->exchange(kv.first, kv.second);
+            if (kv.second) layer->exchange(kv.first, kv.second, Channel::Color);
+        if (ld.hasMask)
+            for (auto& kv : ld.mask)
+                if (kv.second) layer->exchange(kv.first, kv.second, Channel::Mask);
         if (ld.id == s.activeLayerId) doc->activeIndex_ = doc->layers_.size();
         maxId = std::max(maxId, ld.id);
         doc->layers_.push_back(std::move(layer));
@@ -445,28 +485,6 @@ std::unique_ptr<Document> Document::fromSnapshot(const DocumentSnapshot& s) {
     doc->nextLayerId_ = maxId + 1;
     doc->markAllDirty();
     return doc;
-}
-
-Color Document::samplePixel(int x, int y) const {
-    float r = background_.r, g = background_.g, b = background_.b, a = background_.a;
-    r *= a; g *= a; b *= a;  // work premultiplied
-    if (x >= 0 && y >= 0 && x < width_ && y < height_) {
-        const TileKey k{x / kTileSize, y / kTileSize};
-        const int i = ((y % kTileSize) * kTileSize + (x % kTileSize)) * 4;
-        for (auto& l : layers_) {
-            if (!l->visible()) continue;
-            TilePtr t = l->tile(k);
-            if (!t) continue;
-            const float op = l->opacity();
-            const float sa = t->px[i + 3] / 255.0f * op;
-            r = t->px[i + 0] / 255.0f * op + r * (1 - sa);
-            g = t->px[i + 1] / 255.0f * op + g * (1 - sa);
-            b = t->px[i + 2] / 255.0f * op + b * (1 - sa);
-            a = sa + a * (1 - sa);
-        }
-    }
-    if (a > 0) { r /= a; g /= a; b /= a; }
-    return {r, g, b, a};
 }
 
 }  // namespace drouin

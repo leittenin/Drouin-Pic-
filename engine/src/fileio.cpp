@@ -65,18 +65,23 @@ bool saveDocument(const DocumentSnapshot& s, const std::string& path, std::strin
         Writer lw;
         lw.u32(l.id); lw.f32(l.opacity); lw.u8(l.visible ? 1 : 0);
         lw.u32(uint32_t(l.name.size())); lw.bytes(l.name.data(), l.name.size());
+        lw.u8(uint8_t(l.blend)); lw.u8(l.alphaLock ? 1 : 0); lw.u8(l.clipped ? 1 : 0); lw.u8(l.hasMask ? 1 : 0);
         ok = ok && writeChunk(f, "LAYR", lw.buf);
-        for (auto& kv : l.tiles) {
-            if (!ok) break;
-            if (!kv.second) continue;
-            uLongf clen = uLongf(comp.size());
-            if (compress2(comp.data(), &clen, kv.second->px.data(), kTileBytes, 3) != Z_OK) {
-                ok = false; break;
+        for (int pass = 0; pass < 2 && ok; ++pass) {
+            const auto& tiles = pass == 0 ? l.tiles : l.mask;
+            if (pass == 1 && !l.hasMask) break;
+            for (auto& kv : tiles) {
+                if (!ok) break;
+                if (!kv.second) continue;
+                uLongf clen = uLongf(comp.size());
+                if (compress2(comp.data(), &clen, kv.second->px.data(), kTileBytes, 3) != Z_OK) {
+                    ok = false; break;
+                }
+                Writer tw;
+                tw.u32(l.id); tw.i32(kv.first.tx); tw.i32(kv.first.ty);
+                tw.bytes(comp.data(), clen);
+                ok = writeChunk(f, pass == 0 ? "TILE" : "MASK", tw.buf);
             }
-            Writer tw;
-            tw.u32(l.id); tw.i32(kv.first.tx); tw.i32(kv.first.ty);
-            tw.bytes(comp.data(), clen);
-            ok = writeChunk(f, "TILE", tw.buf);
         }
     }
     ok = ok && writeChunk(f, "IEND", {});
@@ -136,8 +141,17 @@ std::unique_ptr<Document> loadDocument(const std::string& path, std::string* err
             const uint32_t nl = r.u32();
             if (!r.need(nl)) { setErr(error, "camada inválida"); return nullptr; }
             ld.name.assign((const char*)payload + r.pos, nl);
+            r.pos += nl;
+            if (r.pos + 4 <= len) {  // version 2 properties
+                const uint8_t bm = r.u8();
+                ld.blend = bm < kBlendModeCount ? BlendMode(bm) : BlendMode::Normal;
+                ld.alphaLock = r.u8() != 0;
+                ld.clipped = r.u8() != 0;
+                ld.hasMask = r.u8() != 0;
+            }
             snap.layers.push_back(std::move(ld));
-        } else if (!std::memcmp(type, "TILE", 4)) {
+        } else if (!std::memcmp(type, "TILE", 4) || !std::memcmp(type, "MASK", 4)) {
+            const bool isMask = type[0] == 'M';
             const uint32_t lid = r.u32();
             TileKey k{r.i32(), r.i32()};
             if (!r.ok) { setErr(error, "bloco inválido"); return nullptr; }
@@ -148,7 +162,7 @@ std::unique_ptr<Document> loadDocument(const std::string& path, std::string* err
                 setErr(error, "bloco corrompido"); return nullptr;
             }
             for (auto& ld : snap.layers)
-                if (ld.id == lid) { ld.tiles.emplace_back(k, std::move(tile)); break; }
+                if (ld.id == lid) { (isMask ? ld.mask : ld.tiles).emplace_back(k, std::move(tile)); break; }
         } else if (!std::memcmp(type, "IEND", 4)) {
             haveEnd = true;
             break;

@@ -3,25 +3,33 @@ package com.drouin.pic.canvas
 import android.annotation.SuppressLint
 import android.content.Context
 import android.opengl.GLSurfaceView
-import android.os.Build
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import com.drouin.pic.engine.Engine
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+
+/** What a single pen/finger does on the canvas, decided by the current tool. */
+enum class PrimaryAction { Draw, SelectRect, SelectEllipse, SelectLasso, MoveContent, Pick }
 
 /**
  * The drawing surface. Rendering happens on the GLSurfaceView thread; input is read
  * here and sent straight to the engine (no Compose in the input path).
  *
  * Input rules:
- * - Stylus always draws (its eraser end erases). Once a stylus has been seen,
- *   fingers stop drawing and only navigate, so a resting palm leaves no marks.
- * - With no stylus, one finger draws. If a second finger lands within 200 ms the
- *   stroke is cancelled (no history entry) and the touch becomes a gesture.
- * - Two fingers: pan, pinch zoom and rotate together.
+ * - A stylus always performs the tool's action (its eraser end erases). Once a
+ *   stylus has been seen, fingers only navigate, so a resting palm leaves no marks.
+ * - With no stylus, one finger performs the action. If a second finger lands within
+ *   200 ms the action is cancelled and the touch becomes a gesture.
+ * - Two fingers: pan, pinch zoom and rotate the view — or, with the transform tool
+ *   and no stylus, move/scale/rotate the content being transformed.
  * - Quick tap with two fingers = undo, three fingers = redo.
  */
 @SuppressLint("ViewConstructor")
@@ -32,21 +40,33 @@ class CanvasView(
 ) : GLSurfaceView(context) {
 
     interface Listener {
+        fun primaryAction(): PrimaryAction
         /** Called right before a stroke starts so the right brush is in the engine. */
         fun onPrepareStroke(eraserTip: Boolean)
         fun onDocumentChanged()
         fun onViewChanged()
         fun onUndoGesture()
         fun onRedoGesture()
+        /** Screen-space outline while a selection is being drawn (null = none). */
+        fun onSelectionPreview(points: FloatArray?)
+        fun onSelectionDone(points: FloatArray)
+        fun onTransformGesture(fx: Float, fy: Float, tx: Float, ty: Float, scale: Float, dRot: Float)
+        fun onPick(x: Float, y: Float)
     }
 
-    private enum class Mode { Idle, Drawing, Navigating, Finishing }
+    private enum class Mode { Idle, Primary, Navigating, Finishing }
 
     private var mode = Mode.Idle
-    private var drawPointerId = -1
-    private var strokeStartTime = 0L
+    private var action = PrimaryAction.Draw
+    private var primaryPointerId = -1
+    private var primaryStart = 0L
+    private var startX = 0f
+    private var startY = 0f
+    private var lastX = 0f
+    private var lastY = 0f
     private var stylusSeen = false
     private val samples = FloatArray(6 * 64)
+    private val lasso = ArrayList<Float>()
 
     // gesture state
     private var gA = -1
@@ -57,6 +77,7 @@ class CanvasView(
     private var lastAngle = 0f
     private var gestureStart = 0L
     private var gestureMoved = false
+    private var gestureOnContent = false
     private var maxPointers = 0
     private var startMidX = 0f
     private var startMidY = 0f
@@ -97,48 +118,30 @@ class CanvasView(
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 // Deliver moves as soon as they arrive instead of once per frame.
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) requestUnbufferedDispatch(ev)
+                requestUnbufferedDispatch(ev)
                 val stylus = isStylus(ev, 0)
                 if (stylus) stylusSeen = true
                 maxPointers = 1
-                if (stylus || !stylusSeen) {
-                    startStroke(ev, 0)
-                } else {
-                    beginGesture(ev)  // finger while a stylus is in use: navigate only
-                }
+                if (stylus || !stylusSeen) startPrimary(ev, 0)
+                else beginGesture(ev)  // finger while a stylus is in use: navigate only
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 maxPointers = maxOf(maxPointers, ev.pointerCount)
                 when (mode) {
-                    Mode.Drawing -> {
-                        val drawIndex = ev.findPointerIndex(drawPointerId)
-                        val drawingWithStylus = drawIndex >= 0 && isStylus(ev, drawIndex)
-                        if (!drawingWithStylus) {
-                            if (ev.eventTime - strokeStartTime < 200) {
-                                engine.strokeCancel()
-                            } else {
-                                engine.strokeEnd()
-                                listener.onDocumentChanged()
-                            }
-                            requestRender()
+                    Mode.Primary -> {
+                        val i = ev.findPointerIndex(primaryPointerId)
+                        val withStylus = i >= 0 && isStylus(ev, i)
+                        if (!withStylus) {
+                            abortPrimary(ev.eventTime - primaryStart < 200)
                             beginGesture(ev)
                         }
-                        // stylus drawing: extra fingers (palm) are ignored
+                        // stylus active: extra fingers (palm) are ignored
                     }
-                    Mode.Navigating, Mode.Finishing -> beginGesture(ev)
-                    Mode.Idle -> beginGesture(ev)
+                    else -> beginGesture(ev)
                 }
             }
             MotionEvent.ACTION_MOVE -> when (mode) {
-                Mode.Drawing -> {
-                    val i = ev.findPointerIndex(drawPointerId)
-                    if (i >= 0) {
-                        sendSamples(ev, i, includeHistory = true)
-                        requestRender()
-                        removeCallbacks(staleFrame)
-                        postDelayed(staleFrame, 45)
-                    }
-                }
+                Mode.Primary -> movePrimary(ev)
                 Mode.Navigating -> moveGesture(ev)
                 else -> Unit
             }
@@ -153,15 +156,9 @@ class CanvasView(
             }
             MotionEvent.ACTION_UP -> {
                 when (mode) {
-                    Mode.Drawing -> {
-                        val i = ev.findPointerIndex(drawPointerId)
-                        if (i >= 0) sendSamples(ev, i, includeHistory = true)
-                        engine.strokeEnd()
-                        requestRender()
-                        listener.onDocumentChanged()
-                    }
+                    Mode.Primary -> endPrimary(ev)
                     Mode.Navigating, Mode.Finishing -> {
-                        engine.endGesture()
+                        if (!gestureOnContent) engine.endGesture()
                         listener.onViewChanged()
                         val quick = ev.eventTime - gestureStart < 300 && !gestureMoved
                         if (quick && maxPointers == 2) listener.onUndoGesture()
@@ -170,29 +167,118 @@ class CanvasView(
                     Mode.Idle -> Unit
                 }
                 mode = Mode.Idle
-                drawPointerId = -1
+                primaryPointerId = -1
             }
             MotionEvent.ACTION_CANCEL -> {
-                if (mode == Mode.Drawing) {
-                    engine.strokeCancel()
-                    requestRender()
-                }
-                if (mode == Mode.Navigating || mode == Mode.Finishing) engine.endGesture()
+                if (mode == Mode.Primary) abortPrimary(true)
+                if ((mode == Mode.Navigating || mode == Mode.Finishing) && !gestureOnContent) engine.endGesture()
                 mode = Mode.Idle
             }
         }
         return true
     }
 
-    private fun startStroke(ev: MotionEvent, index: Int) {
-        val eraserTip = ev.getToolType(index) == MotionEvent.TOOL_TYPE_ERASER
-        listener.onPrepareStroke(eraserTip)
-        drawPointerId = ev.getPointerId(index)
-        strokeStartTime = ev.eventTime
-        engine.strokeBegin(ev.eventTime)
-        sendSamples(ev, index, includeHistory = false)
-        mode = Mode.Drawing
-        requestRender()
+    // ------------------------------------------------------------------ primary action
+
+    private fun startPrimary(ev: MotionEvent, index: Int) {
+        action = listener.primaryAction()
+        primaryPointerId = ev.getPointerId(index)
+        primaryStart = ev.eventTime
+        startX = ev.getX(index); startY = ev.getY(index)
+        lastX = startX; lastY = startY
+        mode = Mode.Primary
+        when (action) {
+            PrimaryAction.Draw -> {
+                listener.onPrepareStroke(ev.getToolType(index) == MotionEvent.TOOL_TYPE_ERASER)
+                engine.strokeBegin(ev.eventTime)
+                sendSamples(ev, index, includeHistory = false)
+                requestRender()
+            }
+            PrimaryAction.SelectLasso -> { lasso.clear(); lasso.add(startX); lasso.add(startY) }
+            else -> Unit
+        }
+    }
+
+    private fun movePrimary(ev: MotionEvent) {
+        val i = ev.findPointerIndex(primaryPointerId)
+        if (i < 0) return
+        val x = ev.getX(i); val y = ev.getY(i)
+        when (action) {
+            PrimaryAction.Draw -> {
+                sendSamples(ev, i, includeHistory = true)
+                requestRender()
+                removeCallbacks(staleFrame)
+                postDelayed(staleFrame, 45)
+            }
+            PrimaryAction.SelectRect, PrimaryAction.SelectEllipse -> listener.onSelectionPreview(shapePoints(x, y))
+            PrimaryAction.SelectLasso -> {
+                for (h in 0 until ev.historySize) addLasso(ev.getHistoricalX(i, h), ev.getHistoricalY(i, h))
+                addLasso(x, y)
+                listener.onSelectionPreview(lasso.toFloatArray())
+            }
+            PrimaryAction.MoveContent -> {
+                listener.onTransformGesture(lastX, lastY, x, y, 1f, 0f)
+                requestRender()
+            }
+            PrimaryAction.Pick -> Unit
+        }
+        lastX = x; lastY = y
+    }
+
+    private fun endPrimary(ev: MotionEvent) {
+        val i = ev.findPointerIndex(primaryPointerId)
+        val x = if (i >= 0) ev.getX(i) else lastX
+        val y = if (i >= 0) ev.getY(i) else lastY
+        when (action) {
+            PrimaryAction.Draw -> {
+                if (i >= 0) sendSamples(ev, i, includeHistory = true)
+                engine.strokeEnd()
+                requestRender()
+                listener.onDocumentChanged()
+            }
+            PrimaryAction.SelectRect, PrimaryAction.SelectEllipse -> {
+                listener.onSelectionPreview(null)
+                if (hypot(x - startX, y - startY) > touchSlop) listener.onSelectionDone(shapePoints(x, y))
+            }
+            PrimaryAction.SelectLasso -> {
+                addLasso(x, y)
+                listener.onSelectionPreview(null)
+                if (lasso.size >= 6) listener.onSelectionDone(lasso.toFloatArray())
+            }
+            PrimaryAction.MoveContent -> listener.onDocumentChanged()
+            PrimaryAction.Pick -> listener.onPick(x, y)
+        }
+    }
+
+    /** The primary action turned out to be the start of a gesture. */
+    private fun abortPrimary(recent: Boolean) {
+        when (action) {
+            PrimaryAction.Draw -> {
+                if (recent) engine.strokeCancel() else { engine.strokeEnd(); listener.onDocumentChanged() }
+                requestRender()
+            }
+            PrimaryAction.SelectRect, PrimaryAction.SelectEllipse, PrimaryAction.SelectLasso -> listener.onSelectionPreview(null)
+            else -> Unit
+        }
+    }
+
+    private fun addLasso(x: Float, y: Float) {
+        val n = lasso.size
+        if (n >= 2 && hypot(x - lasso[n - 2], y - lasso[n - 1]) < 3f) return
+        lasso.add(x); lasso.add(y)
+    }
+
+    private fun shapePoints(x: Float, y: Float): FloatArray {
+        val x0 = min(startX, x); val x1 = max(startX, x)
+        val y0 = min(startY, y); val y1 = max(startY, y)
+        if (action == PrimaryAction.SelectRect) return floatArrayOf(x0, y0, x1, y0, x1, y1, x0, y1)
+        val cx = (x0 + x1) / 2; val cy = (y0 + y1) / 2
+        val rx = (x1 - x0) / 2; val ry = (y1 - y0) / 2
+        val n = 96
+        return FloatArray(n * 2) { k ->
+            val a = (k / 2) * 2.0 * Math.PI / n
+            if (k % 2 == 0) (cx + cos(a) * rx).toFloat() else (cy + sin(a) * ry).toFloat()
+        }
     }
 
     /** Packs [x, y, pressure, tilt, orientation, time] for every historical sample. */
@@ -210,7 +296,7 @@ class CanvasView(
             samples[o + 2] = if (stylus) p.coerceIn(0f, 1f) else 1f  // finger "pressure" is noise
             samples[o + 3] = tilt
             samples[o + 4] = orient
-            samples[o + 5] = (t - strokeStartTime).toFloat()
+            samples[o + 5] = (t - primaryStart).toFloat()
             n++
             if (n == 64) flush()
         }
@@ -233,15 +319,18 @@ class CanvasView(
         flush()
     }
 
+    // ------------------------------------------------------------------ gestures
+
     private fun beginGesture(ev: MotionEvent, excludeIndex: Int = -1) {
         val idx = (0 until ev.pointerCount).filter { it != excludeIndex }
         if (mode != Mode.Navigating && mode != Mode.Finishing) {
             gestureStart = ev.eventTime
             gestureMoved = false
+            // Transform tool without a stylus: fingers move the content, not the view.
+            gestureOnContent = listener.primaryAction() == PrimaryAction.MoveContent && !stylusSeen
         }
         mode = Mode.Navigating
         if (idx.size < 2) {
-            // one finger (stylus mode): pan only
             gA = ev.getPointerId(idx[0]); gB = -1
             lastMidX = ev.getX(idx[0]); lastMidY = ev.getY(idx[0])
         } else {
@@ -259,7 +348,8 @@ class CanvasView(
         val ia = ev.findPointerIndex(gA)
         if (ia < 0) return
         val ib = if (gB >= 0) ev.findPointerIndex(gB) else -1
-        val midX: Float; val midY: Float
+        val midX: Float
+        val midY: Float
         var scale = 1f
         var dRot = 0f
         if (ib >= 0) {
@@ -277,11 +367,10 @@ class CanvasView(
         } else {
             midX = ev.getX(ia); midY = ev.getY(ia)
         }
-        engine.gesture(lastMidX, lastMidY, midX, midY, scale, dRot)
+        if (gestureOnContent) listener.onTransformGesture(lastMidX, lastMidY, midX, midY, scale, dRot)
+        else engine.gesture(lastMidX, lastMidY, midX, midY, scale, dRot)
         lastMidX = midX; lastMidY = midY
-        if (hypot(midX - startMidX, midY - startMidY) > touchSlop || kotlin.math.abs(scale - 1f) > 0.02f ||
-            kotlin.math.abs(dRot) > 0.02f
-        ) {
+        if (hypot(midX - startMidX, midY - startMidY) > touchSlop || abs(scale - 1f) > 0.02f || abs(dRot) > 0.02f) {
             gestureMoved = true
         }
         requestRender()

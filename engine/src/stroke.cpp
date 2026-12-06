@@ -42,7 +42,22 @@ float StrokeSampler::radiusAt(const P& p) const {
     return std::max(0.25f, brush_.size * 0.5f * f);
 }
 
+float StrokeSampler::rand01() {
+    rng_ ^= rng_ << 13;
+    rng_ ^= rng_ >> 17;
+    rng_ ^= rng_ << 5;
+    return float(rng_ & 0xFFFFFF) / float(0x1000000);
+}
+
 void StrokeSampler::emitDab(const P& p) {
+    const int n = std::clamp(brush_.dabsPerStep, 1, 16);
+    const bool varied = brush_.scatter > 0 || brush_.sizeJitter > 0 || brush_.opacityJitter > 0 ||
+                        brush_.angleJitter > 0 || n > 1;
+    if (!varied) { emitOne(p); return; }
+    for (int i = 0; i < n; ++i) emitOne(p);
+}
+
+void StrokeSampler::emitOne(const P& p) {
     Dab d;
     d.x = p.pos.x;
     d.y = p.pos.y;
@@ -63,6 +78,18 @@ void StrokeSampler::emitDab(const P& p) {
     }
     d.angle = angle;
     d.roundness = std::max(0.05f, round);
+
+    // Random variation (deterministic for a given stroke).
+    if (brush_.sizeJitter > 0) d.radius *= 1.0f - clamp01(brush_.sizeJitter) * rand01();
+    if (brush_.opacityJitter > 0) d.flow *= 1.0f - clamp01(brush_.opacityJitter) * rand01();
+    if (brush_.angleJitter > 0) d.angle += (rand01() * 2 - 1) * kPi * clamp01(brush_.angleJitter);
+    if (brush_.scatter > 0) {
+        const float r = brush_.scatter * radiusAt(p) * 2.0f * std::sqrt(rand01());
+        const float a = rand01() * 2 * kPi;
+        d.x += std::cos(a) * r;
+        d.y += std::sin(a) * r;
+    }
+    d.radius = std::max(0.25f, d.radius);
     ++dabCount_;
     sink_(d);
 }
