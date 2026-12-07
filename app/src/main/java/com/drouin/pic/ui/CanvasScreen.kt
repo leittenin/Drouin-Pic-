@@ -80,7 +80,7 @@ import com.drouin.pic.engine.ViewAction
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
-private enum class Panel { None, Brush, Color, Layers, View, Tools, Symmetry, Text, Export }
+private enum class Panel { None, Brush, Color, Layers, View, Tools, Symmetry, Text, Export, Record }
 
 @Composable
 fun CanvasScreen(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (Boolean) -> Unit) {
@@ -159,14 +159,22 @@ private fun CanvasHost(vm: CanvasViewModel, engine: Engine, onShape: (Pair<Float
                 override fun onFill(x: Float, y: Float) { vm.fillAt(x, y); viewRef?.requestRender() }
                 override fun onShapePreview(points: FloatArray?, closed: Boolean) = onShape(points?.let { it to closed })
                 override fun onShapeDone(points: FloatArray, closed: Boolean, uptime: Long) { vm.drawShape(points, closed, uptime); viewRef?.requestRender() }
-            }).also { viewRef = it }
+            }).also { v ->
+                viewRef = v
+                vm.attachCanvas(CanvasViewModel.CanvasHooks(
+                    queue = { r -> v.queueEvent(r) },
+                    drawn = { v.drawnFrames },
+                    size = { v.width to v.height },
+                ))
+            }
         },
     )
+    DisposableEffect(Unit) { onDispose { vm.attachCanvas(null) } }
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> viewRef?.onResume()
-                Lifecycle.Event.ON_PAUSE -> viewRef?.onPause()
+                Lifecycle.Event.ON_RESUME -> { viewRef?.onResume(); vm.setForeground(true) }
+                Lifecycle.Event.ON_PAUSE -> { vm.setForeground(false); viewRef?.onPause() }
                 Lifecycle.Event.ON_STOP -> vm.saveNow()
                 else -> Unit
             }
@@ -270,6 +278,8 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                     panel = if (panel == Panel.View) Panel.None else Panel.View
                 }
                 if (state.paintingMask) TopChip("Pintando na máscara", color = Dp.Accent) { vm.setPaintMask(false) }
+                val recScreen by vm.recordScreen.collectAsState()
+                if (recScreen) TopChip("● Gravando tela", color = Dp.Danger) { panel = Panel.Record }
                 TopChip(
                     when (saveStatus) {
                         SaveStatus.Saved -> "Salvo"
@@ -313,6 +323,7 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                 ToggleRow("Ferramentas à direita (tablet)", right) { vm.setToolsOnRight(it) }
                 ActionRow("Tela cheia") { panel = Panel.None; onImmersiveChange(true) }
                 ActionRow("Exportar…") { panel = Panel.Export }
+                ActionRow("Gravação do processo…") { panel = Panel.Record }
                 ActionRow("Voltar à galeria") { panel = Panel.None; vm.closeProject() }
             }
         }
@@ -364,7 +375,7 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
         BoxWithConstraints(Modifier.fillMaxSize()) {
             // Tablets and wide windows: tools on the left edge, panels docked on the right.
             val wide = maxWidth >= 600.dp
-            val showPanel = !immersive && panel in setOf(Panel.Brush, Panel.Color, Panel.Layers, Panel.Tools, Panel.Symmetry, Panel.Text, Panel.Export)
+            val showPanel = !immersive && panel in setOf(Panel.Brush, Panel.Color, Panel.Layers, Panel.Tools, Panel.Symmetry, Panel.Text, Panel.Export, Panel.Record)
             val quick = !immersive && !picking && panel == Panel.None && (tool == Tool.Brush || tool == Tool.Eraser)
             val panelBox: @Composable (Modifier) -> Unit = { m ->
                 Box(
@@ -380,6 +391,7 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                         Panel.Symmetry -> SymmetryPanel(vm)
                         Panel.Text -> TextPanel(vm) { panel = Panel.None }
                         Panel.Export -> ExportPanel(vm) { panel = Panel.None }
+                        Panel.Record -> RecordPanel(vm)
                         else -> Unit
                     }
                 }
@@ -693,6 +705,8 @@ private fun ToolsPanel(vm: CanvasViewModel, open: (Panel) -> Unit) {
             ToolTile(Glyph.Symmetry, if (sym == SymmetryMode.None) "Simetria" else "Simetria: ${sym.label}", active = sym != SymmetryMode.None) { open(Panel.Symmetry) }
             ToolTile(Glyph.Picker, "Conta-gotas", active = false) { vm.startPicking(); open(Panel.None) }
             ToolTile(Glyph.Export, "Exportar", active = false) { open(Panel.Export) }
+            val rec by vm.recordScreen.collectAsState()
+            ToolTile(Glyph.Record, "Gravação", active = rec) { open(Panel.Record) }
         }
     }
 }
@@ -814,6 +828,41 @@ private fun ExportPanel(vm: CanvasViewModel, onDone: () -> Unit) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SmallButton("Cancelar", Modifier.weight(1f)) { onDone() }
             SmallButton("Escolher onde salvar", Modifier.weight(1.4f), accent = true) { launcher.launch(vm.exportFileName(format)) }
+        }
+    }
+}
+
+/** Process recording: timelapse of the steps and/or the screen with its movements. */
+@Composable
+private fun RecordPanel(vm: CanvasViewModel) {
+    val steps by vm.recordSteps.collectAsState()
+    val screen by vm.recordScreen.collectAsState()
+    val info by vm.recInfo.collectAsState()
+    var exportKind by remember { mutableStateOf(0) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
+        if (uri != null) vm.exportRecording(exportKind, uri)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        BasicText("Gravação do processo", style = Dp.title)
+        ToggleRow("Gravar cada passo (timelapse)", steps) { vm.setRecordSteps(it) }
+        BasicText("Depois de cada traço ou edição, guarda uma imagem do desenho inteiro, sempre no mesmo enquadramento.", style = Dp.small, modifier = Modifier.padding(start = 4.dp))
+        ToggleRow("Gravar a tela com os movimentos", screen) { vm.setRecordScreen(it) }
+        BasicText("Grava o que a tela mostra enquanto você desenha, com zoom, giro e deslocamento (sem os menus). O tempo parado é pulado.", style = Dp.small, modifier = Modifier.padding(start = 4.dp))
+        val mb = info.bytes / (1024f * 1024f)
+        BasicText("${info.steps} passos gravados · ${if (mb < 0.1f) "menos de 0,1" else "%.1f".format(mb)} MB neste desenho", style = Dp.small.copy(color = Dp.Text), modifier = Modifier.padding(start = 4.dp, top = 4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallButton("Exportar timelapse", Modifier.weight(1f), enabled = info.steps > 0, accent = true) {
+                exportKind = 0; launcher.launch(vm.recordingFileName(0))
+            }
+            SmallButton("Exportar tela", Modifier.weight(1f), enabled = info.hasScreen) {
+                exportKind = 1; launcher.launch(vm.recordingFileName(1))
+            }
+        }
+        if (!confirmDelete) SmallButton("Apagar gravações deste desenho…", Modifier.fillMaxWidth(), enabled = info.bytes > 0) { confirmDelete = true }
+        else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallButton("Manter", Modifier.weight(1f)) { confirmDelete = false }
+            SmallButton("Apagar", Modifier.weight(1f), accent = true) { vm.deleteRecordings(); confirmDelete = false }
         }
     }
 }

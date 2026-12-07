@@ -62,6 +62,7 @@ internal object NativeEngine {
     external fun nativeFill(handle: Long, x: Float, y: Float, argb: Int, tolerance: Float, allLayers: Boolean, gapClose: Int, expand: Int): Boolean
     external fun nativeFlatten(handle: Long, withPaper: Boolean): IntArray?
     external fun nativeExport(handle: Long, format: Int, path: String, dpi: Float): Boolean
+    external fun nativeCaptureFrame(handle: Long, mode: Int, w: Int, h: Int, screenW: Int, screenH: Int): IntArray?
     external fun nativeSetBrushTaper(handle: Long, start: Float, end: Float, minSize: Float, fingerPressure: Float)
     external fun nativeSetBrushColorJitter(handle: Long, hue: Float, sat: Float, value: Float, perStroke: Boolean)
 }
@@ -185,6 +186,10 @@ class Engine private constructor(private val handle: Long) {
         NativeEngine.nativeSetBrushColorJitter(handle, if (eraser) 0f else b.hueJitter, if (eraser) 0f else b.satJitter, if (eraser) 0f else b.valJitter, b.colorJitterPerStroke)
     }
 
+    /** GL thread only. mode 0 = whole canvas, 1 = current screen view. */
+    fun captureFrame(mode: Int, w: Int, h: Int, screenW: Int = 0, screenH: Int = 0): IntArray? =
+        NativeEngine.nativeCaptureFrame(handle, mode, w, h, screenW, screenH)
+    fun canvasSize(): Pair<Int, Int> = state().let { it.canvasWidth to it.canvasHeight }
     fun setSymmetry(mode: SymmetryMode, count: Int) = NativeEngine.nativeSetSymmetry(handle, mode.ordinal, count)
     fun setGrid(spacing: Int) = NativeEngine.nativeSetGrid(handle, spacing)
     fun fill(x: Float, y: Float, argb: Int, tolerance: Float, allLayers: Boolean, gapClose: Int, expand: Int) =

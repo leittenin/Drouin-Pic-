@@ -23,7 +23,7 @@ enum class Glyph {
     Lock, Mask, Picker, Trash, Up, Down, Copy, Merge, Check, Close, FlipH, FlipV, Image, Clip,
     Folder, ChevronRight, ChevronDown, Swirl, Group,
     CatSketch, CatInk, CatPaint, CatOil, CatTexture, CatMine,
-    Fill, Shapes, Text, Symmetry, Export, Grid, Tools, Gallery,
+    Fill, Shapes, Text, Symmetry, Export, Grid, Tools, Gallery, Record,
 }
 
 @Composable
@@ -329,6 +329,12 @@ private fun DrawScope.drawGlyph(g: Glyph, tint: Color) {
         Glyph.Gallery -> {
             for ((x, y) in listOf(4f to 4f, 13f to 4f, 4f to 13f, 13f to 13f))
                 drawRoundRect(tint, topLeft = p(x, y), size = Size(7f * u, 7f * u), cornerRadius = CornerRadius(1.5f * u), style = stroke)
+        }
+        Glyph.Record -> {
+            drawRoundRect(tint, topLeft = p(3f, 6f), size = Size(13f * u, 12f * u), cornerRadius = CornerRadius(2.5f * u), style = stroke)
+            val lens = Path().apply { moveTo(16f * u, 10.5f * u); lineTo(21f * u, 7.5f * u); lineTo(21f * u, 16.5f * u); lineTo(16f * u, 13.5f * u); close() }
+            drawPath(lens, tint, style = stroke)
+            drawCircle(tint, 2f * u, p(9.5f, 12f))
         }
     }
 }

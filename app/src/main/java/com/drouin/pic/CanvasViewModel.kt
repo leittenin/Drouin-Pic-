@@ -23,8 +23,10 @@ import com.drouin.pic.engine.Rgb
 import com.drouin.pic.engine.SelectMode
 import com.drouin.pic.engine.SymmetryMode
 import com.drouin.pic.engine.ViewAction
+import com.drouin.pic.rec.ProcessRecorder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -137,6 +139,10 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     val haptics = MutableStateFlow(prefs.getBoolean("haptics", true))
     // palettes
     val paletteIndex = MutableStateFlow(prefs.getInt("palette_idx", 0))
+    /** Last tab used in the colour panel (Disco/Clássico/Valores/Paletas). */
+    var colorTab: Int
+        get() = prefs.getInt("color_tab", 1)
+        set(v) { prefs.edit().putInt("color_tab", v).apply() }
     val liquifyMode = MutableStateFlow(LiquifyMode.Push)
     val liquifySize = MutableStateFlow(140f)       // screen pixels
     val liquifyStrength = MutableStateFlow(0.6f)
@@ -155,6 +161,21 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<EngineState> = _state
 
     /** Bumped whenever the picture changes outside of touch input (undo, redo, fit...). */
+    // ------------------------------------------------------------------ process recording
+    /** What the canvas view gives the recorder: run on the GL thread, frame counter, size. */
+    class CanvasHooks(val queue: (Runnable) -> Unit, val drawn: () -> Long, val size: () -> Pair<Int, Int>)
+    @Volatile private var hooks: CanvasHooks? = null
+    private val recDispatcher = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()  // recorder calls stay on one thread
+    private var recorder: ProcessRecorder? = null
+    val recordSteps = MutableStateFlow(prefs.getBoolean("rec_steps", true))
+    val recordScreen = MutableStateFlow(prefs.getBoolean("rec_screen", false))
+    data class RecInfo(val steps: Int = 0, val hasScreen: Boolean = false, val bytes: Long = 0, val screenLive: Boolean = false)
+    private val _recInfo = MutableStateFlow(RecInfo())
+    val recInfo: StateFlow<RecInfo> = _recInfo
+    private var stepJob: Job? = null
+    private var screenJob: Job? = null
+    @Volatile private var foreground = true
+
     private val _frame = MutableStateFlow(0)
     val frame: StateFlow<Int> = _frame
 
@@ -237,6 +258,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             _saveStatus.value = if (dirty) SaveStatus.Pending else SaveStatus.Saved
             refreshAll()
             if (dirty) save()
+            startRecorder(p)
         }
     }
 
@@ -251,6 +273,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         val e = _engine.value ?: return
         viewModelScope.launch(NonCancellable) {
             commitSessions()
+            stopRecorder()
             pendingSave?.cancel()
             dirty = true
             save()
@@ -903,6 +926,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         refreshAll()
         _frame.value++
         markDirty()
+        requestStepFrame()
         if (!changedPixels) return
     }
 
@@ -910,6 +934,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     fun documentChanged() {
         refreshAll()
         markDirty()
+        requestStepFrame()
     }
 
     private fun markDirty() {
@@ -923,6 +948,168 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Saves now if anything changed (called when the app goes to the background). */
+    fun attachCanvas(h: CanvasHooks?) {
+        hooks = h
+        if (h != null) { requestStepFrame(); restartScreenLoop() } else endScreenSegment()
+    }
+
+    fun setForeground(on: Boolean) {
+        foreground = on
+        if (on) restartScreenLoop() else endScreenSegment()
+    }
+
+    private fun startRecorder(p: ProjectMeta) {
+        val e = _engine.value ?: return
+        val st = e.state()
+        recorder = ProcessRecorder(store.recDir(p.id), st.canvasWidth, st.canvasHeight)
+        refreshRecInfo()
+        if ((recorder?.steps ?: 0) == 0) requestStepFrame()
+        restartScreenLoop()
+    }
+
+    private suspend fun stopRecorder() {
+        stepJob?.cancel(); screenJob?.cancel()
+        val r = recorder ?: return
+        recorder = null
+        withContext(recDispatcher) { r.endScreenSegment() }
+        _recInfo.value = RecInfo()
+    }
+
+    private fun refreshRecInfo() {
+        val r = recorder ?: return
+        viewModelScope.launch(recDispatcher) {
+            _recInfo.value = RecInfo(r.steps, r.hasScreen, r.bytesUsed(), screenJob?.isActive == true)
+        }
+    }
+
+    /** Runs [block] on the GL thread and returns its result (null if the canvas is gone). */
+    private suspend fun <T> onGl(block: (Engine) -> T?): T? {
+        val h = hooks ?: return null
+        val e = _engine.value ?: return null
+        val done = kotlinx.coroutines.CompletableDeferred<T?>()
+        h.queue(Runnable { done.complete(runCatching { if (_engine.value === e) block(e) else null }.getOrNull()) })
+        return kotlinx.coroutines.withTimeoutOrNull(3000) { done.await() }
+    }
+
+    /** One timelapse frame per change, taken shortly after the change settles. */
+    private fun requestStepFrame() {
+        val r = recorder ?: return
+        if (!recordSteps.value) return
+        stepJob?.cancel()
+        stepJob = viewModelScope.launch {
+            delay(150)
+            var px: IntArray? = null
+            for (attempt in 0 until 10) {  // a stroke in progress: try again a bit later
+                px = onGl { it.captureFrame(0, r.stepW, r.stepH) }
+                if (px != null) break
+                delay(250)
+            }
+            val frame = px ?: return@launch
+            withContext(NonCancellable + recDispatcher) { if (recorder === r) r.addStep(frame, r.stepW, r.stepH) }
+            refreshRecInfo()
+        }
+    }
+
+    private fun restartScreenLoop() {
+        screenJob?.cancel()
+        val r = recorder ?: return
+        if (!recordScreen.value || !foreground || hooks == null) { endScreenSegment(); return }
+        screenJob = viewModelScope.launch {
+            var last = -1L
+            refreshRecInfo()
+            while (true) {
+                val h = hooks ?: break
+                val drawn = h.drawn()
+                if (drawn != last) {
+                    last = drawn
+                    val (sw, sh) = h.size()
+                    if (sw > 0 && sh > 0) {
+                        val (w, ht) = withContext(recDispatcher) { r.screenFrameSize(sw, sh) }
+                        val px = onGl { it.captureFrame(1, w, ht, sw, sh) }
+                        if (px != null) withContext(recDispatcher) { if (recorder === r) runCatching { r.addScreenFrame(px, w, ht) } }
+                    }
+                }
+                delay(1000L / ProcessRecorder.SCREEN_FPS)
+            }
+        }
+    }
+
+    private fun endScreenSegment() {
+        screenJob?.cancel()
+        val r = recorder ?: return
+        viewModelScope.launch(NonCancellable + recDispatcher) { r.endScreenSegment() }
+        refreshRecInfo()
+    }
+
+    fun setRecordSteps(on: Boolean) {
+        recordSteps.value = on; prefs.edit().putBoolean("rec_steps", on).apply()
+        if (on) requestStepFrame()
+    }
+
+    fun setRecordScreen(on: Boolean) {
+        recordScreen.value = on; prefs.edit().putBoolean("rec_screen", on).apply()
+        if (on) restartScreenLoop() else endScreenSegment()
+        refreshRecInfo()
+    }
+
+    fun deleteRecordings() {
+        val r = recorder ?: return
+        screenJob?.cancel()
+        viewModelScope.launch {
+            withContext(recDispatcher) { r.deleteAll() }
+            refreshRecInfo()
+            requestStepFrame()
+            restartScreenLoop()
+            showToast("Gravações apagadas")
+        }
+    }
+
+    /** kind 0 = timelapse of the steps, 1 = screen recording. */
+    fun exportRecording(kind: Int, uri: Uri) {
+        val r = recorder ?: return
+        val p = _project.value ?: return
+        viewModelScope.launch {
+            val wasScreen = screenJob?.isActive == true
+            screenJob?.cancel()
+            _busy.value = if (kind == 0) "Montando o timelapse…" else "Juntando a gravação…"
+            val result: String? = withContext(recDispatcher) {
+                val tmp = File(getApplication<Application>().cacheDir, "rec-export.mp4")
+                tmp.delete()
+                val msg = runCatching {
+                    if (kind == 0) {
+                        if (!r.exportSteps(tmp) { f -> _busy.value = "Montando o timelapse… ${(f * 100).toInt()}%" }) return@runCatching "Não há passos gravados para montar o vídeo."
+                        null
+                    } else {
+                        val (joined, total) = r.exportScreen(tmp)
+                        when {
+                            joined == 0 -> "Não há gravação de tela para exportar."
+                            joined < total -> "Exportado; ${total - joined} trecho(s) gravado(s) em outra configuração ficaram de fora."
+                            else -> null
+                        }
+                    }
+                }.getOrElse { "Não foi possível montar o vídeo neste aparelho." }
+                if (msg == null || msg.startsWith("Exportado")) {
+                    val copied = runCatching {
+                        getApplication<Application>().contentResolver.openOutputStream(uri)!!.use { o -> tmp.inputStream().use { it.copyTo(o) } }
+                    }.isSuccess
+                    tmp.delete()
+                    if (!copied) return@withContext "Não foi possível salvar o vídeo no local escolhido."
+                }
+                tmp.delete()
+                msg
+            }
+            _busy.value = null
+            if (result == null) showToast(if (kind == 0) "Timelapse exportado" else "Gravação exportada") else showMessage(result)
+            refreshRecInfo()
+            if (wasScreen) restartScreenLoop()
+        }
+    }
+
+    fun recordingFileName(kind: Int): String {
+        val base = (_project.value?.name ?: "Drouin Pic").replace(Regex("[^\\p{L}\\p{N} _-]"), "").trim().ifEmpty { "Drouin Pic" }
+        return if (kind == 0) "$base - timelapse.mp4" else "$base - gravação da tela.mp4"
+    }
+
     fun saveNow() {
         if (!dirty) return
         pendingSave?.cancel()

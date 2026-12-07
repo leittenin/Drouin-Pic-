@@ -345,47 +345,60 @@ fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
 fun ColorPanel(vm: CanvasViewModel, onPick: () -> Unit) {
     val hsv by vm.color.collectAsState()
     val history by vm.colorHistory.collectAsState()
-    val palette by vm.palette.collectAsState()
     val rgb = hsv.rgb
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    var tab by remember { mutableStateOf(vm.colorTab) }
+    // Compact on purpose: the panel stays short so the drawing remains visible above it.
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(Color(rgb.toArgb())).border(1.dp, Dp.Hairline, RoundedCornerShape(12.dp)))
-            Spacer(Modifier.width(10.dp))
+            Box(Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(Color(rgb.toArgb())).border(1.dp, Dp.Hairline, RoundedCornerShape(10.dp)))
+            Spacer(Modifier.width(8.dp))
             HexField(rgb) { vm.setColorRgb(it) }
-            Spacer(Modifier.weight(1f))
-            Box(Modifier.size(40.dp).clip(CircleShape).background(Dp.Track).pointerInput(Unit) { detectTapGestures { onPick() } }, contentAlignment = Alignment.Center) {
-                GlyphIcon(Glyph.Picker, Dp.Text)
+            Spacer(Modifier.width(8.dp))
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                history.take(8).forEach { c -> Swatch(c, size = 26, onTap = { vm.setColorRgb(Rgb.fromArgb(c)) }) }
+            }
+            Spacer(Modifier.width(6.dp))
+            Box(Modifier.size(36.dp).clip(CircleShape).background(Dp.Track).pointerInput(Unit) { detectTapGestures { onPick() } }, contentAlignment = Alignment.Center) {
+                GlyphIcon(Glyph.Picker, Dp.Text, Modifier.size(20.dp))
             }
         }
-        var wheel by remember { mutableStateOf(false) }
-        Segmented(listOf("Quadrado", "Roda"), if (wheel) 1 else 0, { wheel = it == 1 }, Modifier.fillMaxWidth())
-        if (wheel) ColorWheel(hsv) { h, sat -> vm.setColor(hsv.copy(h = h, s = sat, v = if (hsv.v < 0.2f) 1f else hsv.v)) }
-        else SatValSquare(hsv) { s, v -> vm.setColor(hsv.copy(s = s, v = v)) }
-        val hues = (0..6).map { Color(Rgb.fromHsv(it * 60f, 1f, 1f).toArgb()) }
-        PillSlider("Matiz", hsv.h / 360f, "${hsv.h.roundToInt()}°", { v -> vm.setHue(v * 360f) }, track = Brush.horizontalGradient(hues))
-        PillSlider("Saturação", hsv.s, pct(hsv.s), { v -> vm.setColor(vm.color.value.copy(s = v)) },
-            track = Brush.horizontalGradient(listOf(Color(Rgb.fromHsv(hsv.h, 0f, hsv.v).toArgb()), Color(Rgb.fromHsv(hsv.h, 1f, hsv.v).toArgb()))))
-        PillSlider("Brilho", hsv.v, pct(hsv.v), { v -> vm.setColor(vm.color.value.copy(v = v)) },
-            track = Brush.horizontalGradient(listOf(Color.Black, Color(Rgb.fromHsv(hsv.h, hsv.s, 1f).toArgb()))))
-        val hsl = hslOf(rgb)
-        BasicText("RGB ${(rgb.r * 255).roundToInt()}, ${(rgb.g * 255).roundToInt()}, ${(rgb.b * 255).roundToInt()}   ·   HSB ${hsv.h.roundToInt()}°, ${pct(hsv.s)}, ${pct(hsv.v)}", style = Dp.small)
-        BasicText("HSL ${hsl.first.roundToInt()}°, ${pct(hsl.second)}, ${pct(hsl.third)}", style = Dp.small)
+        Segmented(listOf("Disco", "Clássico", "Valores", "Paletas"), tab, { tab = it; vm.colorTab = it }, Modifier.fillMaxWidth())
+        Box(Modifier.fillMaxWidth().height(206.dp)) {
+            when (tab) {
+                0 -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ColorWheel(hsv, 154) { h, sat -> vm.setColor(hsv.copy(h = h, s = sat, v = if (hsv.v < 0.2f) 1f else hsv.v)) }
+                    PillSlider("Brilho", hsv.v, pct(hsv.v), { v -> vm.setColor(vm.color.value.copy(v = v)) },
+                        track = Brush.horizontalGradient(listOf(Color.Black, Color(Rgb.fromHsv(hsv.h, hsv.s, 1f).toArgb()))))
+                }
+                1 -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SatValSquare(hsv, Modifier.fillMaxWidth().height(150.dp)) { sat, v -> vm.setColor(hsv.copy(s = sat, v = v)) }
+                    val hues = (0..6).map { Color(Rgb.fromHsv(it * 60f, 1f, 1f).toArgb()) }
+                    PillSlider("Matiz", hsv.h / 360f, "${hsv.h.roundToInt()}°", { v -> vm.setHue(v * 360f) }, track = Brush.horizontalGradient(hues))
+                }
+                2 -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val hues = (0..6).map { Color(Rgb.fromHsv(it * 60f, 1f, 1f).toArgb()) }
+                    PillSlider("Matiz", hsv.h / 360f, "${hsv.h.roundToInt()}°", { v -> vm.setHue(v * 360f) }, track = Brush.horizontalGradient(hues))
+                    PillSlider("Saturação", hsv.s, pct(hsv.s), { v -> vm.setColor(vm.color.value.copy(s = v)) },
+                        track = Brush.horizontalGradient(listOf(Color(Rgb.fromHsv(hsv.h, 0f, hsv.v).toArgb()), Color(Rgb.fromHsv(hsv.h, 1f, hsv.v).toArgb()))))
+                    PillSlider("Brilho", hsv.v, pct(hsv.v), { v -> vm.setColor(vm.color.value.copy(v = v)) },
+                        track = Brush.horizontalGradient(listOf(Color.Black, Color(Rgb.fromHsv(hsv.h, hsv.s, 1f).toArgb()))))
+                    val hsl = hslOf(rgb)
+                    BasicText("RGB ${(rgb.r * 255).roundToInt()}, ${(rgb.g * 255).roundToInt()}, ${(rgb.b * 255).roundToInt()}  ·  HSB ${hsv.h.roundToInt()}°, ${pct(hsv.s)}, ${pct(hsv.v)}", style = Dp.small, modifier = Modifier.padding(start = 4.dp))
+                    BasicText("HSL ${hsl.first.roundToInt()}°, ${pct(hsl.second)}, ${pct(hsl.third)}", style = Dp.small, modifier = Modifier.padding(start = 4.dp))
+                }
+                else -> PalettesTab(vm, hsv)
+            }
+        }
+    }
+}
 
-        SectionLabel("Harmonias")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            HarmonyGroup("Complementar", listOf(hsv.h + 180f), hsv) { vm.setColor(it) }
-            HarmonyGroup("Análogas", listOf(hsv.h - 30f, hsv.h + 30f), hsv) { vm.setColor(it) }
-            HarmonyGroup("Tríade", listOf(hsv.h + 120f, hsv.h + 240f), hsv) { vm.setColor(it) }
-        }
-        if (history.isNotEmpty()) {
-            SectionLabel("Recentes")
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                history.forEach { c -> Swatch(c, onTap = { vm.setColorRgb(Rgb.fromArgb(c)) }) }
-            }
-        }
-        val palIdx by vm.paletteIndex.collectAsState()
-        val userIdx = vm.builtInPalettes.size
-        SectionLabel("Paletas")
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PalettesTab(vm: CanvasViewModel, hsv: Hsv) {
+    val palette by vm.palette.collectAsState()
+    val palIdx by vm.paletteIndex.collectAsState()
+    val userIdx = vm.builtInPalettes.size
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             vm.builtInPalettes.forEachIndexed { i, (name, _) -> Chip(name, selected = i == palIdx) { vm.selectPalette(i) } }
             Chip("Minha paleta", selected = palIdx >= userIdx) { vm.selectPalette(userIdx) }
@@ -395,7 +408,6 @@ fun ColorPanel(vm: CanvasViewModel, onPick: () -> Unit) {
                 vm.builtInPalettes[palIdx].second.forEach { c -> Swatch(c, onTap = { vm.setColorRgb(Rgb.fromArgb(c)) }) }
             }
         } else {
-            BasicText("Toque + para guardar a cor atual · segure uma cor para remover", style = Dp.small.copy(color = Dp.TextDisabled))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 palette.forEach { c -> Swatch(c, onTap = { vm.setColorRgb(Rgb.fromArgb(c)) }, onLongPress = { vm.removeFromPalette(c) }) }
                 Box(Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)).border(1.dp, Dp.Hairline, RoundedCornerShape(9.dp))
@@ -403,6 +415,13 @@ fun ColorPanel(vm: CanvasViewModel, onPick: () -> Unit) {
                     GlyphIcon(Glyph.Plus, Dp.TextMuted, Modifier.size(18.dp))
                 }
             }
+            BasicText("+ guarda a cor atual · segure uma cor para remover", style = Dp.small.copy(color = Dp.TextDisabled))
+        }
+        SectionLabel("Harmonias")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            HarmonyGroup("Complementar", listOf(hsv.h + 180f), hsv) { vm.setColor(it) }
+            HarmonyGroup("Análogas", listOf(hsv.h - 30f, hsv.h + 30f), hsv) { vm.setColor(it) }
+            HarmonyGroup("Tríade", listOf(hsv.h + 120f, hsv.h + 240f), hsv) { vm.setColor(it) }
         }
     }
 }
@@ -423,11 +442,11 @@ private fun hslOf(c: Rgb): Triple<Float, Float, Float> {
 
 /** Hue around the circle, saturation from the centre out (brightness on its own slider). */
 @Composable
-private fun ColorWheel(hsv: Hsv, onChange: (Float, Float) -> Unit) {
+private fun ColorWheel(hsv: Hsv, sizeDp: Int = 220, onChange: (Float, Float) -> Unit) {
     val cb by rememberUpdatedState(onChange)
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         androidx.compose.foundation.Canvas(
-            Modifier.size(220.dp).pointerInput(Unit) {
+            Modifier.size(sizeDp.dp).pointerInput(Unit) {
                 fun pick(o: androidx.compose.ui.geometry.Offset) {
                     val cx = size.width / 2f; val cy = size.height / 2f
                     val dx = o.x - cx; val dy = o.y - cy
@@ -485,11 +504,11 @@ private fun Swatch(argb: Int, size: Int = 32, onTap: () -> Unit, onLongPress: ((
 }
 
 @Composable
-private fun SatValSquare(hsv: Hsv, onChange: (Float, Float) -> Unit) {
+private fun SatValSquare(hsv: Hsv, modifier: Modifier = Modifier.fillMaxWidth().aspectRatio(1.9f), onChange: (Float, Float) -> Unit) {
     val change by rememberUpdatedState(onChange)
     val pure = Color(Rgb.fromHsv(hsv.h, 1f, 1f).toArgb())
     Box(
-        Modifier.fillMaxWidth().aspectRatio(1.9f).clip(RoundedCornerShape(14.dp))
+        modifier.clip(RoundedCornerShape(14.dp))
             .pointerInput(Unit) {
                 fun set(o: Offset) = change((o.x / size.width).coerceIn(0f, 1f), 1f - (o.y / size.height).coerceIn(0f, 1f))
                 detectTapGestures { set(it) }

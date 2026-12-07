@@ -120,10 +120,14 @@ class CanvasView(
                 engine.onSurfaceChanged(width, height)
                 post { listener.onViewChanged() }
             }
-            override fun onDrawFrame(gl: GL10?) = engine.drawFrame()
+            override fun onDrawFrame(gl: GL10?) { engine.drawFrame(); drawnFrames++ }
         })
         renderMode = RENDERMODE_WHEN_DIRTY
     }
+
+    /** Frames drawn so far (the screen recorder only captures when this changes). */
+    @Volatile var drawnFrames = 0L
+        private set
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()  // stops the GL thread and waits for it

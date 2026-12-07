@@ -33,6 +33,7 @@ class ProjectStore(val dir: File) {
 
     fun file(id: String) = File(dir, "$id.dpic")
     fun thumb(id: String) = File(dir, "$id.png")
+    fun recDir(id: String) = File(dir, "$id.rec")
 
     fun list(): List<ProjectMeta> = load().sortedByDescending { it.modified }
 
@@ -53,6 +54,7 @@ class ProjectStore(val dir: File) {
         val copy = src.copy(id = "p$now", name = src.name + " (cópia)", created = now, modified = now)
         if (file(id).exists()) file(id).copyTo(file(copy.id), overwrite = true)
         if (thumb(id).exists()) thumb(id).copyTo(thumb(copy.id), overwrite = true)
+        if (recDir(id).exists()) runCatching { recDir(id).copyRecursively(recDir(copy.id), overwrite = true) }
         save(load() + copy)
         return copy
     }
@@ -60,6 +62,7 @@ class ProjectStore(val dir: File) {
     fun delete(id: String) {
         file(id).delete()
         thumb(id).delete()
+        recDir(id).deleteRecursively()
         save(load().filter { it.id != id })
     }
 

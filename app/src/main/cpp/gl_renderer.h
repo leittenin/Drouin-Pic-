@@ -37,6 +37,9 @@ public:
     void onResize(int w, int h);
     // Returns the number of texture uploads done for this frame.
     int draw(Document& doc, const ViewTransform& view, double timeMs);
+    // Renders the picture off-screen at w x h with `view` (no guides, no selection
+    // outline) and reads it back as RGBA rows, top row first. GL thread only.
+    bool capture(Document& doc, const ViewTransform& view, int w, int h, std::vector<uint8_t>& rgba);
     // Grid overlay every `spacing` canvas pixels (0 = off).
     void setGrid(int spacing) { gridSpacing_ = spacing; }
 
@@ -118,6 +121,14 @@ private:
     std::unordered_set<GLuint> needsMips_;
     std::vector<Target> targets_;  // [0] = root, [d] = group nesting depth d
     int targetW_ = 0, targetH_ = 0;
+    // Off-screen capture (recording): its own output buffer and its own group targets,
+    // so capturing never forces the on-screen buffers to be rebuilt.
+    GLuint outFbo_ = 0;          // where draw() ends up (0 = the screen)
+    bool capturing_ = false;
+    GLuint capFbo_ = 0, capTex_ = 0;
+    int capW_ = 0, capH_ = 0;
+    std::vector<Target> capTargets_;
+    int capTargetW_ = 0, capTargetH_ = 0;
 };
 
 }  // namespace drouin

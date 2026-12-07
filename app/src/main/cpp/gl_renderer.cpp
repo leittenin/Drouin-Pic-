@@ -1,5 +1,7 @@
 #include "gl_renderer.h"
 
+#include <cstring>
+
 #include <android/log.h>
 
 #include <algorithm>
@@ -277,6 +279,12 @@ void GlRenderer::onContextCreated(Document& doc) {
     needsMips_.clear();
     targets_.clear();
     targetW_ = targetH_ = 0;
+    capTargets_.clear();
+    capTargetW_ = capTargetH_ = 0;
+    capFbo_ = capTex_ = 0;
+    capW_ = capH_ = 0;
+    outFbo_ = 0;
+    capturing_ = false;
     outlineVersion_ = 0;
     structureVersion_ = 0;
 
@@ -747,10 +755,11 @@ int GlRenderer::draw(Document& doc, const ViewTransform& view, double timeMs) {
         targets_[0].cur = 0;
         bindTarget(targets_[0]);
     } else {
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, outFbo_);
     }
     glViewport(0, 0, width_, height_);
-    glClearColor(0.105f, 0.11f, 0.125f, 1.0f);  // workspace
+    if (capturing_) glClearColor(0.93f, 0.93f, 0.92f, 1.0f);  // recording: neutral around the paper
+    else glClearColor(0.105f, 0.11f, 0.125f, 1.0f);  // workspace
     glClear(GL_COLOR_BUFFER_BIT);
     glBindVertexArray(vao_);
     glEnable(GL_BLEND);
@@ -780,10 +789,11 @@ int GlRenderer::draw(Document& doc, const ViewTransform& view, double timeMs) {
     if (c.buffered) {
         Target& root = targets_[0];
         glBindFramebuffer(GL_READ_FRAMEBUFFER, root.fbo[root.cur]);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, outFbo_);
         glBlitFramebuffer(0, 0, width_, height_, 0, 0, width_, height_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, outFbo_);
     }
+    if (capturing_) { glBindVertexArray(0); return uploads; }
 
     drawGuides(doc, c.m, view.zoom());
 
@@ -799,6 +809,51 @@ int GlRenderer::draw(Document& doc, const ViewTransform& view, double timeMs) {
     }
     glBindVertexArray(0);
     return uploads;
+}
+
+bool GlRenderer::capture(Document& doc, const ViewTransform& view, int w, int h, std::vector<uint8_t>& rgba) {
+    if (w < 16 || h < 16 || w > 4096 || h > 4096) return false;
+    if (capW_ != w || capH_ != h || !capFbo_) {
+        if (capFbo_) glDeleteFramebuffers(1, &capFbo_);
+        if (capTex_) glDeleteTextures(1, &capTex_);
+        glGenTextures(1, &capTex_);
+        glBindTexture(GL_TEXTURE_2D, capTex_);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
+        glGenFramebuffers(1, &capFbo_);
+        glBindFramebuffer(GL_FRAMEBUFFER, capFbo_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, capTex_, 0);
+        const bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (!ok) { capW_ = capH_ = 0; return false; }
+        capW_ = w;
+        capH_ = h;
+    }
+    std::swap(targets_, capTargets_);
+    std::swap(targetW_, capTargetW_);
+    std::swap(targetH_, capTargetH_);
+    const int sw = width_, sh = height_;
+    width_ = w;
+    height_ = h;
+    outFbo_ = capFbo_;
+    capturing_ = true;
+    draw(doc, view, 0);
+    rgba.resize(size_t(w) * h * 4);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, capFbo_);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    std::vector<uint8_t> tmp(rgba.size());
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, tmp.data());
+    for (int y = 0; y < h; ++y)  // GL rows go bottom-up
+        std::memcpy(&rgba[size_t(y) * w * 4], &tmp[size_t(h - 1 - y) * w * 4], size_t(w) * 4);
+    capturing_ = false;
+    outFbo_ = 0;
+    width_ = sw;
+    height_ = sh;
+    std::swap(targets_, capTargets_);
+    std::swap(targetW_, capTargetW_);
+    std::swap(targetH_, capTargetH_);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, width_, height_);
+    return true;
 }
 
 }  // namespace drouin

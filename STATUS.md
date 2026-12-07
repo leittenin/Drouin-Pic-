@@ -2,6 +2,15 @@
 
 Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
+## 0.7.0 — Painel de cores compacto e gravação do processo
+
+- Painel de cores refeito: curto (o desenho continua visível acima), com abas Disco, Clássico, Valores e Paletas; cores recentes e conta-gotas sempre no topo; lembra a última aba
+- Gravação do processo, por desenho:
+  - Timelapse por passos (ligado por padrão): depois de cada traço/edição, a GPU desenha a tela inteira fora da vista, sempre no mesmo enquadramento, e guarda um quadro; exporta MP4 (desenhos curtos ficam mais lentos para durar ~6 s; o resultado final fica 3 s na tela)
+  - Gravação da tela com movimentos (opcional): o que a tela mostra, com zoom/giro/deslocamento e sem os menus, codificado ao vivo em H.264 a 15 qps; tempo parado é pulado; cada sessão vira um trecho e a exportação junta tudo num MP4 sem recodificar
+  - Indicador "● Gravando tela", tamanho ocupado, apagar gravações; duplicar/excluir o desenho leva junto as gravações
+- Limites: a gravação da tela não inclui os menus nem o som; trechos gravados com configuração de vídeo diferente (raro, ex. após atualização do sistema) ficam de fora da exportação, com aviso
+
 ## Correções após teste no aparelho (0.6.1)
 
 - Pincéis iguais no dedo: o dedo não tem pressão real, então todo pincel virava uma linha de espessura fixa. Agora o motor simula a pressão pela velocidade (devagar = cheio, rápido = leve), ajustável por pincel ("Pressão simulada no dedo")

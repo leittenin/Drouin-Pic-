@@ -951,6 +951,47 @@ Java_com_drouin_pic_engine_NativeEngine_nativeSetBrushColorJitter(JNIEnv*, jobje
     c->brush.colorJitterPerStroke = perStroke;
 }
 
+// Recording frame, rendered by the GPU. GL thread only (call from queueEvent).
+// mode 0: the whole canvas fitted into w x h (timelapse step).
+// mode 1: what the screen shows (zoom/rotation/pan), scaled and centred into w x h.
+// Returns ARGB ints (opaque), or null while a stroke is in progress or on failure.
+JNIEXPORT jintArray JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeCaptureFrame(JNIEnv* env, jobject, jlong h, jint mode, jint w, jint hh,
+                                                           jint screenW, jint screenH) {
+    auto* c = ctx(h);
+    std::vector<uint8_t> rgba;
+    {
+        std::lock_guard<std::mutex> lock(c->docMutex);
+        c->drainLocked();
+        if (c->doc->strokeActive()) return nullptr;
+        ViewTransform v;
+        {
+            std::lock_guard<std::mutex> q(c->queueMutex);
+            v = c->view;
+        }
+        v.setCanvasSize(float(c->doc->width()), float(c->doc->height()));
+        if (mode == 0) {
+            v = ViewTransform();
+            v.setCanvasSize(float(c->doc->width()), float(c->doc->height()));
+            v.fit(float(w), float(hh), 0.0f);
+        } else {
+            const float sw = float(std::max(1, screenW)), sh = float(std::max(1, screenH));
+            const float s = std::min(float(w) / sw, float(hh) / sh);
+            const Vec2 off((float(w) - sw * s) * 0.5f, (float(hh) - sh * s) * 0.5f);
+            v.applyGesture({0, 0}, off, s, 0.0f);
+            v.endGesture();
+        }
+        if (!c->renderer.capture(*c->doc, v, w, hh, rgba)) return nullptr;
+    }
+    const size_t n = size_t(w) * hh;
+    std::vector<jint> argb(n);
+    for (size_t i = 0; i < n; ++i)
+        argb[i] = jint((0xFFu << 24) | (uint32_t(rgba[i * 4]) << 16) | (uint32_t(rgba[i * 4 + 1]) << 8) | rgba[i * 4 + 2]);
+    jintArray out = env->NewIntArray(jsize(n));
+    env->SetIntArrayRegion(out, 0, jsize(n), argb.data());
+    return out;
+}
+
 JNIEXPORT void JNICALL
 Java_com_drouin_pic_engine_NativeEngine_nativeSetBrushTaper(JNIEnv*, jobject, jlong h, jfloat start, jfloat end,
                                                             jfloat minSize, jfloat fingerPressure) {
