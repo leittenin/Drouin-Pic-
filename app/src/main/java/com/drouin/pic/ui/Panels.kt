@@ -271,6 +271,15 @@ fun BrushSettingsEditor(s: BrushSettings, isEraser: Boolean, onChange: ((BrushSe
             },
             { v -> onChange { it.copy(velocitySize = (v * 2f - 1f).let { x -> if (kotlin.math.abs(x) < 0.04f) 0f else x }) } },
         )
+        PillSlider("Pressão simulada no dedo", s.fingerPressure, if (s.fingerPressure < 0.01f) "desligada" else pct(s.fingerPressure),
+            { v -> onChange { it.copy(fingerPressure = v) } })
+        SectionLabel("Pontas do traço")
+        PillSlider("Afinar no início", s.taperStart / 300f, if (s.taperStart < 1f) "desligado" else "${s.taperStart.roundToInt()} px",
+            { v -> onChange { it.copy(taperStart = (v * 300f).let { x -> if (x < 3f) 0f else x }) } })
+        PillSlider("Afinar no fim", s.taperEnd / 300f, if (s.taperEnd < 1f) "desligado" else "${s.taperEnd.roundToInt()} px",
+            { v -> onChange { it.copy(taperEnd = (v * 300f).let { x -> if (x < 3f) 0f else x }) } })
+        if (s.taperStart > 0f || s.taperEnd > 0f)
+            PillSlider("Espessura da ponta", s.taperMin, pct(s.taperMin), { v -> onChange { it.copy(taperMin = v.coerceAtLeast(0.02f)) } })
         SectionLabel("Forma")
         PillSlider("Redondeza", s.roundness, pct(s.roundness), { v -> onChange { it.copy(roundness = v.coerceAtLeast(0.05f)) } })
         PillSlider("Ângulo", s.angle / 180f, "${s.angle.roundToInt()}°", { v -> onChange { it.copy(angle = v * 180f) } })

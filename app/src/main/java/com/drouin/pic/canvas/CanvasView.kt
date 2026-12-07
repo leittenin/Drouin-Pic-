@@ -365,7 +365,8 @@ class CanvasView(
             val o = n * 6
             samples[o] = x
             samples[o + 1] = y
-            samples[o + 2] = if (stylus) p.coerceIn(0f, 1f) else 1f  // finger "pressure" is noise
+            // Finger "pressure" is noise: -1 tells the engine to simulate it from speed.
+            samples[o + 2] = if (stylus) p.coerceIn(0f, 1f) else -1f
             samples[o + 3] = tilt
             samples[o + 4] = orient
             samples[o + 5] = (t - primaryStart).toFloat()

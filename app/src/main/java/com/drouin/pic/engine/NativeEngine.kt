@@ -62,6 +62,7 @@ internal object NativeEngine {
     external fun nativeFill(handle: Long, x: Float, y: Float, argb: Int, tolerance: Float, allLayers: Boolean, gapClose: Int, expand: Int): Boolean
     external fun nativeFlatten(handle: Long, withPaper: Boolean): IntArray?
     external fun nativeExport(handle: Long, format: Int, path: String, dpi: Float): Boolean
+    external fun nativeSetBrushTaper(handle: Long, start: Float, end: Float, minSize: Float, fingerPressure: Float)
     external fun nativeSetBrushColorJitter(handle: Long, hue: Float, sat: Float, value: Float, perStroke: Boolean)
 }
 
@@ -75,6 +76,7 @@ object BrushPreviews {
             b.angle, b.roundness, b.tiltRoundness, b.velocitySize, b.grain, b.grainScale, b.scatter, b.sizeJitter,
             b.opacityJitter, b.angleJitter, b.dabsPerStep.toFloat(), b.wetMix, b.paintLoad,
             if (b.smudge) 1f else 0f, b.bristles, if (b.angleFollowsStroke) 1f else 0f,
+            b.taperStart, b.taperEnd, b.taperMin, b.fingerPressure,
         ),
         w, h, ink, under,
     )
@@ -179,6 +181,7 @@ class Engine private constructor(private val handle: Long) {
             handle, b.grain, b.grainScale, b.scatter, b.sizeJitter, b.opacityJitter, b.angleJitter, b.dabsPerStep,
         )
         NativeEngine.nativeSetBrushWet(handle, if (eraser) 0f else b.wetMix, b.paintLoad, b.smudge && !eraser, b.bristles, b.angleFollowsStroke)
+        NativeEngine.nativeSetBrushTaper(handle, b.taperStart, b.taperEnd, b.taperMin, b.fingerPressure)
         NativeEngine.nativeSetBrushColorJitter(handle, if (eraser) 0f else b.hueJitter, if (eraser) 0f else b.satJitter, if (eraser) 0f else b.valJitter, b.colorJitterPerStroke)
     }
 

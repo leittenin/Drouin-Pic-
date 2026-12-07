@@ -17,6 +17,10 @@ std::vector<uint32_t> renderBrushPreview(const BrushParams& src, int w, int h, C
     b.size = std::clamp(src.size, h * 0.10f, h * 0.42f);
     // Keep scattered dabs (spray) inside the preview.
     if (b.scatter > 0) b.scatter = std::min(b.scatter, (h * 0.22f) / std::max(1.0f, b.size));
+    // Tapers keep their proportion to the brush, limited to the preview's width.
+    const float k = b.size / std::max(0.5f, src.size);
+    b.taperStart = std::min(src.taperStart * k, w * 0.3f);
+    b.taperEnd = std::min(src.taperEnd * k, w * 0.12f);
     b.stabilization = 0;  // the sample path is already smooth
     b.color = ink;
     b.tool = BlendTool::Paint;

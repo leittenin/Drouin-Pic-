@@ -2,6 +2,14 @@
 
 Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
+## Correções após teste no aparelho (0.6.1)
+
+- Pincéis iguais no dedo: o dedo não tem pressão real, então todo pincel virava uma linha de espessura fixa. Agora o motor simula a pressão pela velocidade (devagar = cheio, rápido = leve), ajustável por pincel ("Pressão simulada no dedo")
+- Pontas do traço: afinar no início e no fim (com espessura da ponta), como caneta e pincel de tinta de apps profissionais; a saída fica mais longa quanto mais rápido o gesto
+- Biblioteca refeita com personalidade por pincel e novos: Esboço solto, Pincel de tinta, Guache, Pincel seco, Folhagem, Nuvem
+- Botão "Aplicar" da transformação ficava empurrado para fora da barra no celular: botões agora em linha própria (também no liquify)
+- Motor: 418 verificações passando (novas: afinar entrada/saída, pressão simulada)
+
 ## Etapa 6 — Produto completo (galeria, exportação, ferramentas restantes)
 
 ### Implementado e testado no motor

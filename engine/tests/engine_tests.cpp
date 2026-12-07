@@ -1001,6 +1001,37 @@ static void benchmark() {
     std::printf("  pincel macio 300px, 3000px de traço: %.1f ms (~%.2f ms por quadro de 60px)\n", total, total / 50.0);
 }
 
+static void testTaperAndFingerPressure() {
+    std::puts("afinar entrada/saída e pressão simulada no dedo");
+    // Entry taper: the start of the line is thin, the middle is full width.
+    Document t(700, 100);
+    BrushParams b = hardBlack(20); b.taperStart = 120; b.taperMin = 0.1f;
+    line(t, b, {50, 50}, {550, 50}, 1.0f, 40);
+    CHECK(t.samplePixel(300, 57).r < 0.1f);          // full width in the middle
+    CHECK(t.samplePixel(58, 57).r > 0.9f);           // thin at the entry
+    CHECK(t.samplePixel(58, 50).r < 0.3f);           // but the line does start there
+    // Exit taper: a quick stroke ends in a thin tail past the lift point.
+    Document e(800, 100);
+    BrushParams be = hardBlack(20); be.taperEnd = 80;
+    line(e, be, {50, 50}, {550, 50}, 1.0f, 40);       // ~1.5 px/ms
+    CHECK(e.samplePixel(600, 50).r < 0.5f);           // tail continues
+    CHECK(e.samplePixel(600, 57).r > 0.9f);           // and is thinner
+    CHECK(e.samplePixel(700, 50).r > 0.9f);           // limited length
+    // Prediction never draws the tail (ghost finishes without it): covered by testPrediction.
+    // Finger (no pressure): slow strokes are fuller than fast ones.
+    BrushParams f = hardBlack(20); f.pressureSize = 1.0f; f.fingerPressure = 0.8f;
+    Document slow(700, 100), fast(700, 100);
+    line(slow, f, {50, 50}, {550, 50}, -1.0f, 400);   // ~0.16 px/ms
+    line(fast, f, {50, 50}, {550, 50}, -1.0f, 25);    // ~2.5 px/ms
+    CHECK(slow.samplePixel(300, 58).r < 0.2f);
+    CHECK(fast.samplePixel(300, 58).r > 0.8f);
+    // Constant when the simulation is off.
+    f.fingerPressure = 0;
+    Document off(700, 100);
+    line(off, f, {50, 50}, {550, 50}, -1.0f, 25);
+    CHECK(off.samplePixel(300, 58).r < 0.2f);
+}
+
 int main() {
     testPaintAndUndo();
     testOpacityCap();
@@ -1031,6 +1062,7 @@ int main() {
     testSymmetryAndJitter();
     testFill();
     testExport();
+    testTaperAndFingerPressure();
     benchmark();
     std::printf("\n%d verificações, %d falhas\n", g_passed + g_failed, g_failed);
     return g_failed ? 1 : 0;

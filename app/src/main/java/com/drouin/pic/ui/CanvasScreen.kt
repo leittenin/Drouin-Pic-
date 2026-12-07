@@ -504,15 +504,16 @@ private fun TransformBar(vm: CanvasViewModel) {
             },
             style = Dp.small, modifier = Modifier.padding(start = 4.dp),
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
             IconAction(Glyph.FlipH, "Espelhar") { vm.transformFlipH() }
             IconAction(Glyph.FlipV, "Virar") { vm.transformFlipV() }
             IconAction(Glyph.Undo, "Redefinir") { vm.transformReset() }
             IconAction(Glyph.Swirl, "Liquify") { vm.setTool(Tool.Liquify) }
-            Spacer(Modifier.weight(1f))
-            SmallButton("Cancelar", Modifier.width(84.dp)) { vm.transformCancel() }
-            Spacer(Modifier.width(6.dp))
-            SmallButton("Aplicar", Modifier.width(84.dp), accent = true) { vm.transformApply() }
+        }
+        // Own row, full width: on phones the buttons used to be pushed off the bar.
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallButton("Cancelar", Modifier.weight(1f)) { vm.transformCancel() }
+            SmallButton("Aplicar", Modifier.weight(1f), accent = true) { vm.transformApply() }
         }
     }
 }
@@ -534,13 +535,9 @@ private fun LiquifyBar(vm: CanvasViewModel) {
         }
         PillSlider("Tamanho", (size - 20f) / 580f, "${size.roundToInt()} px", { vm.liquifySize.value = 20f + it * 580f })
         PillSlider("Força", strength, pct(strength), { vm.liquifyStrength.value = it.coerceAtLeast(0.05f) })
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            GlyphIcon(Glyph.Swirl, Dp.Accent)
-            Spacer(Modifier.width(8.dp))
-            BasicText("Liquify", style = Dp.label, modifier = Modifier.weight(1f))
-            SmallButton("Cancelar", Modifier.width(84.dp)) { vm.liquifyCancel() }
-            Spacer(Modifier.width(6.dp))
-            SmallButton("Aplicar", Modifier.width(84.dp), accent = true) { vm.liquifyApply() }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallButton("Cancelar", Modifier.weight(1f)) { vm.liquifyCancel() }
+            SmallButton("Aplicar", Modifier.weight(1f), accent = true) { vm.liquifyApply() }
         }
     }
 }

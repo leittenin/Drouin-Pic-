@@ -12,8 +12,8 @@ android {
         applicationId = "com.drouin.pic"
         minSdk = 26          // OpenGL ES 3.0 everywhere, ~97% of active devices
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.6.0-produto"
+        versionCode = 7
+        versionName = "0.6.1"
 
         externalNativeBuild {
             cmake {

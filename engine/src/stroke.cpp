@@ -39,7 +39,26 @@ float StrokeSampler::radiusAt(const P& p) const {
         const float norm = std::min(1.0f, p.speed / kFastSpeed);
         f *= std::max(0.15f, 1.0f - v * 0.85f * norm);
     }
-    return std::max(0.25f, brush_.size * 0.5f * f);
+    return std::max(0.25f, brush_.size * 0.5f * f * taperScale_);
+}
+
+float StrokeSampler::taperAt(float arc) const {
+    if (brush_.taperStart <= 0.5f) return 1.0f;
+    float t = std::min(1.0f, arc / brush_.taperStart);
+    t = t * t * (3.0f - 2.0f * t);
+    const float m = clamp01(brush_.taperMin);
+    return m + (1.0f - m) * t;
+}
+
+// Fingers report no real pressure. Slow, deliberate movement presses "harder";
+// quick movement is lighter, so pressure dynamics still shape the line.
+float StrokeSampler::pressureFor(float raw, float speed) {
+    if (!noPressure_) return shapedPressure(raw);
+    const float k = clamp01(brush_.fingerPressure);
+    const float norm = std::min(1.0f, speed / kFastSpeed);
+    const float target = 1.0f - k * 0.75f * norm;
+    simPressure_ += (target - simPressure_) * 0.25f;
+    return shapedPressure(simPressure_);
 }
 
 float StrokeSampler::rand01() {
@@ -125,6 +144,8 @@ void StrokeSampler::emitSegment(P a, P control, P b) {
             at.pressure = prev.pressure + (cur.pressure - prev.pressure) * f;
             at.tilt = prev.tilt + (cur.tilt - prev.tilt) * f;
             at.speed = prev.speed + (cur.speed - prev.speed) * f;
+            arc_ += distSinceDab_ + need;  // total distance since the previous dab
+            taperScale_ = taperAt(arc_);
             emitDab(at);
             distSinceDab_ = 0;
         }
@@ -133,10 +154,14 @@ void StrokeSampler::emitSegment(P a, P control, P b) {
 }
 
 void StrokeSampler::add(const InputSample& s) {
-    P raw{{s.x, s.y}, shapedPressure(s.pressure), {s.tiltX, s.tiltY}, 0.0f};
+    if (count_ == 0) noPressure_ = s.pressure < 0.0f;
+    P raw{{s.x, s.y}, noPressure_ ? 1.0f : shapedPressure(s.pressure), {s.tiltX, s.tiltY}, 0.0f};
     if (count_ == 0) {
         lastRaw_ = s;
         speed_ = 0;
+        simPressure_ = 1.0f;
+        arc_ = 0;
+        taperScale_ = taperAt(0);
         smooth_ = raw;
         prev_ = cur_ = lastMid_ = raw;
         count_ = 1;
@@ -151,6 +176,7 @@ void StrokeSampler::add(const InputSample& s) {
     }
     lastRaw_ = s;
     raw.speed = speed_;
+    if (noPressure_) raw.pressure = pressureFor(1.0f, speed_);
 
     // Stabilizer: the stabilized point follows the pen like it's pulled on a spring.
     const float st = clamp01(brush_.stabilization);
@@ -173,12 +199,42 @@ void StrokeSampler::add(const InputSample& s) {
     lastMid_ = mid;
 }
 
-void StrokeSampler::finish() {
+void StrokeSampler::finish(bool exitTaper) {
     if (count_ == 0) return;
-    P end{{lastRaw_.x, lastRaw_.y}, shapedPressure(lastRaw_.pressure), {lastRaw_.tiltX, lastRaw_.tiltY}, speed_};
-    end.pressure = cur_.pressure;  // the pen lifting reports a pressure drop; ignore the last reading
+    P end{{lastRaw_.x, lastRaw_.y}, cur_.pressure, {lastRaw_.tiltX, lastRaw_.tiltY}, speed_};
+    // (the pen lifting reports a pressure drop; the last reading is ignored)
     if (count_ > 1) emitSegment(lastMid_, cur_, end);
+    if (count_ > 1 && exitTaper) emitTail();
     count_ = 0;
+}
+
+// Exit taper: the tip keeps travelling a little in the stroke's direction while it
+// thins out, like a pen flicked off the paper. Its length grows with the lift speed,
+// so a slow stop gets a short rounded tip and a quick flick a long fine one.
+void StrokeSampler::emitTail() {
+    if (brush_.taperEnd <= 0.5f || arc_ < 2.0f) return;
+    const float speedK = std::clamp(speed_ / 1.2f, 0.2f, 1.0f);
+    const float len = std::min(brush_.taperEnd * speedK, arc_ * 0.6f + 4.0f);
+    if (len < 1.0f) return;
+    const Vec2 dir{std::cos(dirAngle_), std::sin(dirAngle_)};
+    P p = cur_;
+    p.pos = Vec2(lastRaw_.x, lastRaw_.y);
+    p.speed = speed_;
+    const float startScale = taperScale_;
+    const float m = clamp01(brush_.taperMin);
+    float travelled = 0;
+    for (int guard = 0; guard < 4096; ++guard) {
+        const float t = travelled / len;
+        const float s = 1.0f - t * t * (3.0f - 2.0f * t);
+        taperScale_ = startScale * (m + (1.0f - m) * s);
+        const float flat = std::clamp(brush_.roundness, 0.15f, 1.0f);
+        const float step = std::max(0.5f, brush_.spacing * 2.0f * radiusAt(p) * flat);
+        travelled += step;
+        if (travelled > len) break;
+        p.pos = p.pos + dir * step;
+        emitDab(p);
+    }
+    taperScale_ = startScale;
 }
 
 }  // namespace drouin

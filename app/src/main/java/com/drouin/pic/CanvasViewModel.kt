@@ -701,7 +701,9 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     fun transformApply() {
         _engine.value?.transformCommit()
         tool.value = Tool.Brush
+        _transformBox.value = null
         documentChanged()
+        _frame.value++
     }
 
     fun transformCancel() {

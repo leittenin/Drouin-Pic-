@@ -49,6 +49,12 @@ struct BrushParams {
     float satJitter = 0.0f;
     float valJitter = 0.0f;
     bool colorJitterPerStroke = false;  // vary once per stroke instead of every dab
+    // Stroke shape: thin entry and exit, like a real pen or brush touching down and lifting.
+    float taperStart = 0.0f;       // length of the entry taper, canvas px (0 = none)
+    float taperEnd = 0.0f;         // length of the exit taper, canvas px (0 = none)
+    float taperMin = 0.1f;         // size at the very tip, fraction of the full size
+    // Devices without pressure (fingers): pressure is simulated from speed.
+    float fingerPressure = 0.6f;   // 0 = constant, 1 = strong (slow = full, fast = light)
     Color color{0.08f, 0.08f, 0.1f, 1.0f};
     BlendTool tool = BlendTool::Paint;
 };

@@ -92,6 +92,10 @@ data class BrushSettings(
     val satJitter: Float = 0f,
     val valJitter: Float = 0f,
     val colorJitterPerStroke: Boolean = false,
+    val taperStart: Float = 0f,       // entry taper length, canvas px
+    val taperEnd: Float = 0f,         // exit taper length, canvas px
+    val taperMin: Float = 0.1f,       // tip size, fraction of full size
+    val fingerPressure: Float = 0.6f, // finger: simulated pressure from speed (0 = off)
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("size", size.toDouble()); put("opacity", opacity.toDouble()); put("flow", flow.toDouble())
@@ -107,6 +111,8 @@ data class BrushSettings(
         put("bristles", bristles.toDouble()); put("angleFollowsStroke", angleFollowsStroke)
         put("hueJitter", hueJitter.toDouble()); put("satJitter", satJitter.toDouble()); put("valJitter", valJitter.toDouble())
         put("colorJitterPerStroke", colorJitterPerStroke)
+        put("taperStart", taperStart.toDouble()); put("taperEnd", taperEnd.toDouble())
+        put("taperMin", taperMin.toDouble()); put("fingerPressure", fingerPressure.toDouble())
     }
 
     companion object {
@@ -129,6 +135,8 @@ data class BrushSettings(
                 angleFollowsStroke = o.optBoolean("angleFollowsStroke", d.angleFollowsStroke),
                 hueJitter = f("hueJitter", d.hueJitter), satJitter = f("satJitter", d.satJitter), valJitter = f("valJitter", d.valJitter),
                 colorJitterPerStroke = o.optBoolean("colorJitterPerStroke", d.colorJitterPerStroke),
+                taperStart = f("taperStart", d.taperStart), taperEnd = f("taperEnd", d.taperEnd),
+                taperMin = f("taperMin", d.taperMin), fingerPressure = f("fingerPressure", d.fingerPressure),
             )
         }
     }

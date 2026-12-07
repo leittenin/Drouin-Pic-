@@ -22,48 +22,71 @@ data class BrushPreset(
 class BrushLibrary(private val file: File) {
 
     val builtIn: List<BrushPreset> = listOf(
-        // Esboço
-        BrushPreset("graf-hb", "Grafite HB", CAT_SKETCH, BrushSettings(
-            size = 6f, hardness = 0.9f, pressureSize = 0.6f, pressureOpacity = 0.6f, grain = 0.45f, grainScale = 0.6f,
-            tiltRoundness = 0.7f, stabilization = 0.1f, spacing = 0.08f)),
+        // Esboço — granulado, opacidade pela pressão, pontas levemente afinadas
+        BrushPreset("graf-hb", "Lápis HB", CAT_SKETCH, BrushSettings(
+            size = 5f, opacity = 0.85f, hardness = 0.85f, pressureSize = 0.35f, pressureOpacity = 0.75f,
+            grain = 0.55f, grainScale = 0.5f, tiltRoundness = 0.7f, stabilization = 0.08f, spacing = 0.06f,
+            taperStart = 30f, taperEnd = 24f, taperMin = 0.35f, fingerPressure = 0.75f)),
         BrushPreset("graf-6b", "Grafite 6B", CAT_SKETCH, BrushSettings(
-            size = 14f, opacity = 0.9f, hardness = 0.7f, pressureSize = 0.5f, pressureOpacity = 0.8f, grain = 0.7f,
-            grainScale = 0.8f, tiltRoundness = 0.9f, stabilization = 0.1f, spacing = 0.06f)),
+            size = 16f, opacity = 0.95f, hardness = 0.7f, roundness = 0.75f, angleJitter = 0.25f, pressureSize = 0.4f,
+            pressureOpacity = 0.85f, grain = 0.8f, grainScale = 0.9f, tiltRoundness = 0.9f, stabilization = 0.08f,
+            spacing = 0.05f, taperStart = 40f, taperEnd = 30f, taperMin = 0.3f, fingerPressure = 0.8f)),
         BrushPreset("lapis-cor", "Lápis de cor", CAT_SKETCH, BrushSettings(
-            size = 12f, flow = 0.7f, hardness = 0.8f, pressureSize = 0.4f, pressureOpacity = 0.7f, grain = 0.55f,
-            tiltRoundness = 0.6f, stabilization = 0.1f, spacing = 0.07f)),
-        // Tinta
+            size = 11f, opacity = 0.8f, flow = 0.6f, hardness = 0.8f, pressureSize = 0.3f, pressureOpacity = 0.75f,
+            grain = 0.65f, grainScale = 0.7f, tiltRoundness = 0.6f, stabilization = 0.08f, spacing = 0.06f,
+            taperStart = 25f, taperEnd = 20f, taperMin = 0.4f)),
+        BrushPreset("esboco-solto", "Esboço solto", CAT_SKETCH, BrushSettings(
+            size = 3.5f, opacity = 0.55f, hardness = 0.75f, pressureSize = 0.5f, pressureOpacity = 0.6f, grain = 0.3f,
+            grainScale = 0.5f, stabilization = 0.04f, spacing = 0.08f, taperStart = 60f, taperEnd = 60f, taperMin = 0.05f,
+            fingerPressure = 0.8f)),
+        // Tinta — traço limpo; a maioria afina na entrada e na saída
         BrushPreset("caneta-fina", "Caneta fina", CAT_INK, BrushSettings(
-            size = 4f, hardness = 1f, pressureSize = 0.3f, stabilization = 0.3f, tiltRoundness = 0f, spacing = 0.08f)),
+            size = 4f, hardness = 1f, pressureSize = 0.5f, stabilization = 0.35f, tiltRoundness = 0f, spacing = 0.06f,
+            taperStart = 40f, taperEnd = 40f, taperMin = 0.25f)),
         BrushPreset("caneta-tec", "Caneta técnica", CAT_INK, BrushSettings(
-            size = 8f, hardness = 1f, pressureSize = 0f, stabilization = 0.35f, tiltRoundness = 0f, spacing = 0.08f)),
+            size = 6f, hardness = 1f, pressureSize = 0f, stabilization = 0.4f, tiltRoundness = 0f, spacing = 0.06f,
+            fingerPressure = 0f)),
         BrushPreset("nanquim", "Nanquim", CAT_INK, BrushSettings(
-            size = 16f, hardness = 0.95f, pressureSize = 1f, velocitySize = 0.5f, stabilization = 0.25f,
-            tiltRoundness = 0f, spacing = 0.06f)),
+            size = 18f, hardness = 0.97f, pressureSize = 1f, velocitySize = 0.5f, stabilization = 0.3f,
+            tiltRoundness = 0f, spacing = 0.05f, taperStart = 90f, taperEnd = 120f, taperMin = 0.05f, fingerPressure = 0.9f)),
+        BrushPreset("brush-pen", "Pincel de tinta", CAT_INK, BrushSettings(
+            size = 28f, hardness = 0.95f, roundness = 0.7f, angle = 30f, pressureSize = 0.9f, velocitySize = 0.3f,
+            stabilization = 0.25f, tiltRoundness = 0f, spacing = 0.04f, taperStart = 120f, taperEnd = 160f,
+            taperMin = 0.04f, fingerPressure = 1f)),
         BrushPreset("caligrafica", "Caligráfica", CAT_INK, BrushSettings(
-            size = 24f, roundness = 0.18f, angle = 45f, hardness = 0.95f, pressureSize = 0.6f, stabilization = 0.2f,
-            tiltRoundness = 0f, spacing = 0.04f)),
+            size = 26f, roundness = 0.15f, angle = 45f, hardness = 0.95f, pressureSize = 0.6f, stabilization = 0.2f,
+            tiltRoundness = 0f, spacing = 0.04f, taperStart = 20f, taperEnd = 30f, taperMin = 0.3f)),
         // Pintura
         BrushPreset("macio", "Redondo macio", CAT_PAINT, BrushSettings(
             size = 60f, hardness = 0.2f, flow = 0.5f, pressureSize = 0.4f, pressureOpacity = 0.6f, spacing = 0.08f)),
         BrushPreset("firme", "Redondo firme", CAT_PAINT, BrushSettings(
-            size = 40f, hardness = 0.8f, pressureSize = 0.5f, pressureOpacity = 0.4f, spacing = 0.08f)),
+            size = 40f, hardness = 0.85f, pressureSize = 0.5f, pressureOpacity = 0.4f, spacing = 0.06f,
+            taperStart = 30f, taperEnd = 40f, taperMin = 0.3f)),
+        BrushPreset("guache", "Guache", CAT_PAINT, BrushSettings(
+            size = 36f, hardness = 0.95f, flow = 0.85f, roundness = 0.8f, angleFollowsStroke = true, grain = 0.25f,
+            grainScale = 1.2f, bristles = 0.25f, wetMix = 0.15f, pressureSize = 0.5f, pressureOpacity = 0.3f,
+            spacing = 0.04f, tiltRoundness = 0f, taperStart = 40f, taperEnd = 50f, taperMin = 0.3f)),
+        BrushPreset("pincel-seco", "Pincel seco", CAT_PAINT, BrushSettings(
+            size = 44f, hardness = 0.9f, roundness = 0.45f, angleFollowsStroke = true, angle = 90f, bristles = 0.9f,
+            grain = 0.6f, grainScale = 1.4f, opacityJitter = 0.25f, paintLoad = 0.55f, pressureSize = 0.3f,
+            pressureOpacity = 0.5f, spacing = 0.04f, tiltRoundness = 0f)),
         BrushPreset("marcador", "Marcador", CAT_PAINT, BrushSettings(
-            size = 30f, opacity = 0.6f, roundness = 0.4f, angle = 30f, hardness = 0.9f, pressureSize = 0f,
-            tiltRoundness = 0f, spacing = 0.05f)),
+            size = 30f, opacity = 0.5f, roundness = 0.4f, angle = 30f, hardness = 0.9f, pressureSize = 0f,
+            tiltRoundness = 0f, spacing = 0.04f, fingerPressure = 0f)),
         BrushPreset("aerografo", "Aerógrafo", CAT_PAINT, BrushSettings(
             size = 160f, hardness = 0f, flow = 0.08f, pressureSize = 0.2f, pressureOpacity = 0.8f, spacing = 0.05f,
             tiltRoundness = 0f, stabilization = 0.1f)),
         // Óleo (tinta úmida: o pincel pega a cor da tela)
         BrushPreset("oleo-redondo", "Óleo redondo", CAT_OIL, BrushSettings(
             size = 40f, hardness = 0.8f, wetMix = 0.45f, paintLoad = 0.85f, bristles = 0.6f, angleFollowsStroke = true,
-            grain = 0.15f, pressureSize = 0.5f, pressureOpacity = 0.3f, spacing = 0.06f, stabilization = 0.15f, tiltRoundness = 0f)),
+            grain = 0.15f, pressureSize = 0.5f, pressureOpacity = 0.3f, spacing = 0.05f, stabilization = 0.15f,
+            tiltRoundness = 0f, taperEnd = 40f, taperMin = 0.4f)),
         BrushPreset("oleo-chato", "Óleo chato", CAT_OIL, BrushSettings(
             size = 50f, hardness = 0.85f, roundness = 0.3f, angle = 90f, angleFollowsStroke = true, bristles = 0.8f,
-            wetMix = 0.5f, paintLoad = 0.8f, pressureSize = 0.3f, spacing = 0.05f, stabilization = 0.15f, tiltRoundness = 0f)),
+            wetMix = 0.5f, paintLoad = 0.8f, pressureSize = 0.3f, spacing = 0.04f, stabilization = 0.15f, tiltRoundness = 0f)),
         BrushPreset("mistura", "Pincel de mistura", CAT_OIL, BrushSettings(
             size = 60f, hardness = 0.5f, opacity = 0.7f, wetMix = 0.9f, paintLoad = 0.6f, bristles = 0.4f,
-            angleFollowsStroke = true, pressureOpacity = 0.6f, spacing = 0.06f, tiltRoundness = 0f)),
+            angleFollowsStroke = true, pressureOpacity = 0.6f, spacing = 0.05f, tiltRoundness = 0f)),
         BrushPreset("espatula", "Espátula", CAT_OIL, BrushSettings(
             size = 46f, hardness = 1f, roundness = 0.15f, angle = 90f, angleFollowsStroke = true, wetMix = 0.7f,
             paintLoad = 0.7f, pressureSize = 0.2f, spacing = 0.03f, tiltRoundness = 0f)),
@@ -77,7 +100,7 @@ class BrushLibrary(private val file: File) {
         BrushPreset("carvao", "Carvão", CAT_TEXTURE, BrushSettings(
             size = 30f, hardness = 0.7f, grain = 0.85f, grainScale = 1.5f, scatter = 0.1f, sizeJitter = 0.3f,
             opacityJitter = 0.3f, angleJitter = 1f, roundness = 0.6f, pressureOpacity = 0.7f, pressureSize = 0.5f,
-            spacing = 0.1f)),
+            spacing = 0.1f, taperStart = 30f, taperEnd = 30f, taperMin = 0.4f)),
         BrushPreset("giz", "Giz", CAT_TEXTURE, BrushSettings(
             size = 26f, hardness = 0.85f, grain = 0.9f, grainScale = 1f, roundness = 0.7f, opacityJitter = 0.2f,
             angleJitter = 1f, pressureSize = 0.4f, pressureOpacity = 0.5f, spacing = 0.1f)),
@@ -87,6 +110,13 @@ class BrushLibrary(private val file: File) {
         BrushPreset("pontilhado", "Pontilhado", CAT_TEXTURE, BrushSettings(
             size = 8f, hardness = 1f, spacing = 1.6f, sizeJitter = 0.6f, scatter = 0.4f, pressureSize = 0.5f,
             tiltRoundness = 0f)),
+        BrushPreset("folhagem", "Folhagem", CAT_TEXTURE, BrushSettings(
+            size = 22f, hardness = 0.9f, roundness = 0.35f, angleJitter = 1f, sizeJitter = 0.7f, scatter = 1.4f,
+            spacing = 0.6f, dabsPerStep = 2, hueJitter = 0.05f, valJitter = 0.25f, pressureSize = 0.4f,
+            tiltRoundness = 0f, stabilization = 0f)),
+        BrushPreset("nuvem", "Nuvem", CAT_TEXTURE, BrushSettings(
+            size = 90f, hardness = 0f, flow = 0.12f, scatter = 0.6f, sizeJitter = 0.6f, dabsPerStep = 3, spacing = 0.3f,
+            pressureSize = 0.3f, pressureOpacity = 0.4f, tiltRoundness = 0f, stabilization = 0f)),
     )
 
     private val _custom = mutableListOf<BrushPreset>()

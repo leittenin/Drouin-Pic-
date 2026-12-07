@@ -806,13 +806,15 @@ Java_com_drouin_pic_engine_NativeEngine_nativeLiquifyDab(JNIEnv*, jobject, jlong
 // Brush preview painted by the engine. p = [size, opacity, flow, hardness, spacing,
 // stabilization, pressureSize, pressureOpacity, angle, roundness, tiltRoundness,
 // velocitySize, grain, grainScale, scatter, sizeJitter, opacityJitter, angleJitter,
-// dabsPerStep, wetMix, paintLoad, smudge, bristles, angleFollowsStroke].
+// dabsPerStep, wetMix, paintLoad, smudge, bristles, angleFollowsStroke, taperStart, taperEnd,
+// taperMin, fingerPressure].
 // Returns straight ARGB pixels (w*h). Needs no document: safe from any thread.
 JNIEXPORT jintArray JNICALL
 Java_com_drouin_pic_engine_NativeEngine_nativeBrushPreview(JNIEnv* env, jobject, jfloatArray params, jint w, jint h,
                                                             jint inkArgb, jint underArgb) {
-    float p[24] = {0};
-    const jsize n = std::min<jsize>(24, env->GetArrayLength(params));
+    float p[28] = {0};
+    p[26] = 0.1f;
+    const jsize n = std::min<jsize>(28, env->GetArrayLength(params));
     env->GetFloatArrayRegion(params, 0, n, p);
     BrushParams b;
     b.size = p[0]; b.opacity = p[1]; b.flow = p[2]; b.hardness = p[3]; b.spacing = p[4];
@@ -821,6 +823,7 @@ Java_com_drouin_pic_engine_NativeEngine_nativeBrushPreview(JNIEnv* env, jobject,
     b.grainScale = p[13]; b.scatter = p[14]; b.sizeJitter = p[15]; b.opacityJitter = p[16];
     b.angleJitter = p[17]; b.dabsPerStep = int(p[18]); b.wetMix = p[19]; b.paintLoad = p[20];
     b.smudge = p[21] > 0.5f; b.bristles = p[22]; b.angleFollowsStroke = p[23] > 0.5f;
+    b.taperStart = p[24]; b.taperEnd = p[25]; b.taperMin = p[26]; b.fingerPressure = p[27];
     auto col = [](jint argb) {
         const uint32_t v = uint32_t(argb);
         return Color{((v >> 16) & 255) / 255.0f, ((v >> 8) & 255) / 255.0f, (v & 255) / 255.0f, 1};
@@ -946,6 +949,17 @@ Java_com_drouin_pic_engine_NativeEngine_nativeSetBrushColorJitter(JNIEnv*, jobje
     c->brush.satJitter = sat;
     c->brush.valJitter = value;
     c->brush.colorJitterPerStroke = perStroke;
+}
+
+JNIEXPORT void JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeSetBrushTaper(JNIEnv*, jobject, jlong h, jfloat start, jfloat end,
+                                                            jfloat minSize, jfloat fingerPressure) {
+    auto* c = ctx(h);
+    std::lock_guard<std::mutex> q(c->queueMutex);
+    c->brush.taperStart = start;
+    c->brush.taperEnd = end;
+    c->brush.taperMin = minSize;
+    c->brush.fingerPressure = fingerPressure;
 }
 
 }  // extern "C"

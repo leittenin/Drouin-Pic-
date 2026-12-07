@@ -526,7 +526,7 @@ void Document::updatePrediction(float horizonMs) {
         s.timeMs = last.timeMs + horizonMs * (i / 2.0f);
         ghost.add(s);
     }
-    ghost.finish();
+    ghost.finish(false);
     overlayTarget_ = overlayTouched_.empty() ? 0 : stroke_->layerId;
 }
 

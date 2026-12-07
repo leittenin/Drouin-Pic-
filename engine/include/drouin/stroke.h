@@ -14,7 +14,7 @@ namespace drouin {
 
 struct InputSample {
     float x = 0, y = 0;        // canvas pixels
-    float pressure = 1.0f;     // 0..1 (fingers report 1.0)
+    float pressure = 1.0f;     // 0..1; negative = the device has no pressure (finger)
     float tiltX = 0, tiltY = 0;// radians, 0 when the device has no tilt
     double timeMs = 0;
 };
@@ -37,7 +37,7 @@ public:
     void add(const InputSample& s);
     // Finishes the stroke: catches up from the stabilized position to the last raw
     // sample so heavy stabilization does not leave the end of the line short.
-    void finish();
+    void finish(bool exitTaper = true);  // prediction ghosts finish without the exit taper
 
     int dabCount() const { return dabCount_; }
 
@@ -63,6 +63,13 @@ private:
     float rand01();          // deterministic per stroke (xorshift)
     uint32_t rng_ = 0x9E3779B9u;
     float speed_ = 0;        // smoothed raw speed, px/ms
+    bool noPressure_ = false;// finger: pressure comes from speed
+    float simPressure_ = 1;  // smoothed simulated pressure
+    float taperScale_ = 1;   // current taper multiplier on the radius
+    float arc_ = 0;          // arc length travelled by the dab cursor (for the entry taper)
+    float taperAt(float arc) const;
+    float pressureFor(float raw, float speed);
+    void emitTail();
 
     BrushParams brush_;
     DabSink sink_;
