@@ -921,21 +921,49 @@ Java_com_drouin_pic_engine_NativeEngine_nativeMapPoints(JNIEnv* env, jobject, jl
     return out;
 }
 
-JNIEXPORT jint JNICALL
+// Returns [bordersLayerId, groupId per panel...] (bordersLayerId 0 = failure).
+JNIEXPORT jintArray JNICALL
 Java_com_drouin_pic_engine_NativeEngine_nativeApplyComicPanels(JNIEnv* env, jobject, jlong h, jfloatArray rects, jfloat border,
-                                                               jint borderArgb, jboolean layerPerPanel, jint fillArgb, jint bordersId) {
+                                                               jint borderArgb, jboolean layerPerPanel, jint fillArgb, jint bordersId,
+                                                               jintArray groupsIn) {
     auto* c = ctx(h);
-    std::vector<float> r(size_t(env->GetArrayLength(rects)));
+    std::vector<float> r(static_cast<size_t>(env->GetArrayLength(rects)));
     env->GetFloatArrayRegion(rects, 0, jsize(r.size()), r.data());
     std::vector<PanelRect> panels;
     for (size_t i = 0; i + 3 < r.size(); i += 4) panels.push_back({r[i], r[i + 1], r[i + 2], r[i + 3]});
+    std::vector<uint32_t> groups;
+    if (groupsIn) {
+        std::vector<jint> g(static_cast<size_t>(env->GetArrayLength(groupsIn)));
+        env->GetIntArrayRegion(groupsIn, 0, jsize(g.size()), g.data());
+        for (jint v : g) groups.push_back(uint32_t(v));
+    }
     auto col = [](jint argb) {
         const uint32_t v = uint32_t(argb);
         return Color{((v >> 16) & 255) / 255.0f, ((v >> 8) & 255) / 255.0f, (v & 255) / 255.0f, ((v >> 24) & 255) / 255.0f};
     };
-    std::lock_guard<std::mutex> lock(c->docMutex);
-    c->drainLocked();
-    return jint(c->doc->applyComicPanels(panels, border, col(borderArgb), layerPerPanel, col(fillArgb), uint32_t(bordersId)));
+    uint32_t id;
+    {
+        std::lock_guard<std::mutex> lock(c->docMutex);
+        c->drainLocked();
+        id = c->doc->applyComicPanels(panels, border, col(borderArgb), layerPerPanel, col(fillArgb), uint32_t(bordersId), &groups);
+    }
+    std::vector<jint> out;
+    out.push_back(jint(id));
+    for (uint32_t g : groups) out.push_back(jint(g));
+    jintArray arr = env->NewIntArray(jsize(out.size()));
+    env->SetIntArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
+}
+
+// Fits the whole page into the visible band [top, bottom) of the screen (panels open).
+JNIEXPORT void JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeFitRegion(JNIEnv*, jobject, jlong h, jfloat top, jfloat bottom) {
+    auto* c = ctx(h);
+    std::lock_guard<std::mutex> q(c->queueMutex);
+    const float bandH = std::max(80.0f, bottom - top);
+    c->view.fit(float(c->screenW), bandH);
+    c->view.applyGesture({0, 0}, {0, top}, 1.0f, 0.0f);
+    c->view.endGesture();
 }
 
 // Bucket fill at a screen point.

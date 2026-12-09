@@ -1038,6 +1038,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         val layerPerPanel: Boolean = true,
         val bordersLayer: Int = 0,
         val template: Int = -1,
+        val groups: List<Int> = emptyList(),   // panel group (clipped layers) by panel index
     )
     val panels = MutableStateFlow(Panels())
     val selectedPanel = MutableStateFlow(-1)
@@ -1063,6 +1064,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                 border = o.optDouble("border", 8.0).toFloat(), gutter = o.optDouble("gutter", 0.0).toFloat(),
                 margin = o.optDouble("margin", 0.0).toFloat(), layerPerPanel = o.optBoolean("layerPerPanel", true),
                 bordersLayer = o.optInt("bordersLayer"), template = o.optInt("template", -1),
+                groups = o.optJSONArray("groups")?.let { g -> (0 until g.length()).map { g.getInt(it) } } ?: emptyList(),
             )
         } ?: Panels()
         guideEdit.value = GuideEdit.None
@@ -1139,7 +1141,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         val p = panels.value
         writeMeta("panels", org.json.JSONObject().put("border", p.border.toDouble()).put("gutter", p.gutter.toDouble())
             .put("margin", p.margin.toDouble()).put("layerPerPanel", p.layerPerPanel).put("bordersLayer", p.bordersLayer)
-            .put("template", p.template)
+            .put("template", p.template).put("groups", org.json.JSONArray(p.groups))
             .put("rects", org.json.JSONArray(p.rects.map { r -> org.json.JSONArray(r.map { it.toDouble() }) })))
         pushGuides()
     }
@@ -1233,21 +1235,39 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         savePanels()
     }
 
-    /** Draws the borders (and the per-panel layers the first time) on the page. */
+    /** Draws the borders and keeps each panel's layer group in step with its shape. */
     fun applyPanels() {
         val e = _engine.value ?: return
         val p = panels.value
         if (p.rects.isEmpty()) { showMessage("Não há quadros para aplicar."); return }
         val existing = p.bordersLayer.takeIf { id -> _layers.value.any { it.id == id } } ?: 0
-        val id = e.applyComicPanels(p.rects.flatten().toFloatArray(), p.border, 0xFF111111.toInt(),
-            p.layerPerPanel && existing == 0, 0xFFFFFFFF.toInt(), existing)
+        val r = e.applyComicPanels(p.rects.flatten().toFloatArray(), p.border, 0xFF111111.toInt(),
+            p.layerPerPanel, 0xFFFFFFFF.toInt(), existing, p.groups.toIntArray())
+        val id = r.firstOrNull() ?: 0
         if (id == 0) { showMessage("Não foi possível aplicar os quadros (limite de camadas?)."); return }
-        panels.value = p.copy(bordersLayer = id)
+        val groups = r.drop(1)
+        val added = groups.count { it != 0 } - p.groups.count { g -> g != 0 && _layers.value.any { it.id == g } }
+        panels.value = p.copy(bordersLayer = id, groups = groups)
         guideEdit.value = GuideEdit.None
         selectedPanel.value = -1
         savePanels()
         afterEdit()
-        showToast(if (existing != 0) "Quadros atualizados" else if (p.layerPerPanel) "Quadros aplicados · cada um com sua camada" else "Quadros aplicados")
+        showToast(when {
+            existing == 0 && p.layerPerPanel -> "Quadros aplicados · cada um com sua camada"
+            existing == 0 -> "Quadros aplicados"
+            p.layerPerPanel && added > 0 -> "Quadros atualizados · $added quadro(s) novo(s) com camada"
+            p.layerPerPanel -> "Quadros e recortes atualizados"
+            else -> "Bordas atualizadas"
+        })
+    }
+
+    /** Fits the page into the part of the screen above an open panel. */
+    fun fitAbovePanel(top: Float, bottom: Float) {
+        val e = _engine.value ?: return
+        e.fitRegion(top, bottom)
+        refreshState()
+        _guideTick.value++
+        _frame.value++
     }
 
     // ---- handles on the canvas (vanishing points / panel corners and edges)

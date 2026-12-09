@@ -83,7 +83,8 @@ internal object NativeEngine {
     external fun nativeSetPerspective(handle: Long, mode: Int, pts: FloatArray?)
     external fun nativeSetPanelGuides(handle: Long, rects: FloatArray?, selected: Int)
     external fun nativeMapPoints(handle: Long, pts: FloatArray, toScreen: Boolean): FloatArray
-    external fun nativeApplyComicPanels(handle: Long, rects: FloatArray, border: Float, borderArgb: Int, layerPerPanel: Boolean, fillArgb: Int, bordersId: Int): Int
+    external fun nativeApplyComicPanels(handle: Long, rects: FloatArray, border: Float, borderArgb: Int, layerPerPanel: Boolean, fillArgb: Int, bordersId: Int, groups: IntArray?): IntArray
+    external fun nativeFitRegion(handle: Long, top: Float, bottom: Float)
     external fun nativeTipCreate(gray: ByteArray, w: Int, h: Int): Long
     external fun nativeTipRelease(tip: Long)
     external fun nativeSetBrushTip(handle: Long, tip: Long)
@@ -227,8 +228,10 @@ class Engine private constructor(private val handle: Long) {
     fun setPanelGuides(rects: FloatArray?, selected: Int) = NativeEngine.nativeSetPanelGuides(handle, rects, selected)
     fun toScreen(pts: FloatArray): FloatArray = NativeEngine.nativeMapPoints(handle, pts, true)
     fun toCanvas(pts: FloatArray): FloatArray = NativeEngine.nativeMapPoints(handle, pts, false)
-    fun applyComicPanels(rects: FloatArray, border: Float, borderArgb: Int, layerPerPanel: Boolean, fillArgb: Int, bordersId: Int) =
-        NativeEngine.nativeApplyComicPanels(handle, rects, border, borderArgb, layerPerPanel, fillArgb, bordersId)
+    /** Returns [bordersLayerId, group id per panel...]. */
+    fun applyComicPanels(rects: FloatArray, border: Float, borderArgb: Int, layerPerPanel: Boolean, fillArgb: Int, bordersId: Int, groups: IntArray) =
+        NativeEngine.nativeApplyComicPanels(handle, rects, border, borderArgb, layerPerPanel, fillArgb, bordersId, groups)
+    fun fitRegion(top: Float, bottom: Float) = NativeEngine.nativeFitRegion(handle, top, bottom)
 
     /** Soundtrack stored inside the project file (original audio file bytes). */
     fun setAudio(bytes: ByteArray?) = NativeEngine.nativeSetAudio(handle, bytes)

@@ -310,11 +310,13 @@ public:
     // ---- Comic panels ----
     // Draws the panel borders (inside each rectangle, anti-aliased) on a layer at the top:
     // `bordersLayer` if it still exists (its pixels are replaced), else a new one.
-    // layerPerPanel: also adds, below the borders, one group per panel with a filled
-    // base and a clipped drawing layer, so painting stays inside that panel.
-    // One undo step. Returns the borders layer id (0 on failure).
+    // layerPerPanel: each panel also gets a group (filled base + clipped drawing layer) so
+    // painting stays inside it. `groups` (in/out) holds the group id of each panel by
+    // index: existing groups get their base redrawn to the panel's new shape (drawings
+    // are kept), missing ones are created. One undo step. Returns the borders layer id.
     uint32_t applyComicPanels(const std::vector<PanelRect>& panels, float border, const Color& borderColor,
-                              bool layerPerPanel, const Color& panelFill, uint32_t bordersLayer);
+                              bool layerPerPanel, const Color& panelFill, uint32_t bordersLayer,
+                              std::vector<uint32_t>* groups = nullptr);
 
     // Opaque app data stored in the file.
     const std::string& meta() const { return meta_; }

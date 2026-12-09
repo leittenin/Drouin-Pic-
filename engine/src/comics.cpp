@@ -46,9 +46,22 @@ void paintRegion(Layer& layer, int width, int height, int x0, int y0, int x1, in
 }  // namespace
 
 uint32_t Document::applyComicPanels(const std::vector<PanelRect>& panels, float border, const Color& borderColor,
-                                    bool layerPerPanel, const Color& panelFill, uint32_t bordersLayer) {
+                                    bool layerPerPanel, const Color& panelFill, uint32_t bordersLayer,
+                                    std::vector<uint32_t>* groups) {
     if (stroke_ || xform_ || liquify_ || panels.empty() || panels.size() > 64) return 0;
-    const size_t extra = (layerPerPanel ? panels.size() * 3 : 0) + (layerById(bordersLayer) ? 0 : 1);
+    std::vector<uint32_t> localGroups;
+    std::vector<uint32_t>& gids = groups ? *groups : localGroups;
+    // The base of a panel group: its first plain, non-clipped child.
+    auto baseOf = [&](uint32_t gid) -> Layer* {
+        const Layer* g = layerById(gid);
+        if (!g || !g->isGroup()) return nullptr;
+        for (auto& l : layers_)
+            if (l->parent() == gid && !l->isGroup() && !l->clipped()) return l.get();
+        return nullptr;
+    };
+    size_t missing = 0;
+    for (size_t i = 0; i < panels.size(); ++i) if (i >= gids.size() || !baseOf(gids[i])) ++missing;
+    const size_t extra = (layerPerPanel ? missing * 3 : 0) + (layerById(bordersLayer) ? 0 : 1);
     if (layers_.size() + extra > kMaxLayers) return 0;
     auto before = captureState();
     border = std::clamp(border, 0.0f, 200.0f);
@@ -78,12 +91,26 @@ uint32_t Document::applyComicPanels(const std::vector<PanelRect>& panels, float 
     markLayerDirty(*bl);
 
     if (layerPerPanel) {
-        // One group per panel, right below the borders: [base, drawing (clipped), group].
-        int at = layerIndex(bordersId);
+        // One group per panel, below the borders: [base, drawing (clipped), group].
+        // Existing groups keep their drawings; only the base follows the panel's shape.
+        gids.resize(std::max(gids.size(), panels.size()), 0);
         uint32_t firstDrawing = 0;
         for (size_t i = 0; i < panels.size(); ++i) {
             const PanelRect& p = panels[i];
             if (p.w <= 0 || p.h <= 0) continue;
+            auto fillBase = [&](Layer& base) {
+                for (auto& kv : base.tiles()) markDirty(base.id(), kv.first, Channel::Color);
+                base.clearPixels();
+                paintRegion(base, width_, height_, int(std::floor(p.x)), int(std::floor(p.y)), int(std::ceil(p.x + p.w)),
+                            int(std::ceil(p.y + p.h)), panelFill,
+                            [&](float px, float py) { return cover(px, py, p.x, p.y, p.x + p.w, p.y + p.h); });
+                markLayerDirty(base);
+            };
+            if (Layer* base = baseOf(gids[i])) {
+                fillBase(*base);
+                continue;
+            }
+            const int at = layerIndex(bordersId);
             const uint32_t gid = nextLayerId_++;
             auto base = std::make_unique<Layer>(nextLayerId_++, "Fundo");
             auto draw = std::make_unique<Layer>(nextLayerId_++, "Desenho");
@@ -92,17 +119,15 @@ uint32_t Document::applyComicPanels(const std::vector<PanelRect>& panels, float 
             base->setParent(gid);
             draw->setParent(gid);
             draw->setClipped(true);
-            paintRegion(*base, width_, height_, int(std::floor(p.x)), int(std::floor(p.y)), int(std::ceil(p.x + p.w)),
-                        int(std::ceil(p.y + p.h)), panelFill,
-                        [&](float px, float py) { return cover(px, py, p.x, p.y, p.x + p.w, p.y + p.h); });
-            markLayerDirty(*base);
+            fillBase(*base);
             if (!firstDrawing) firstDrawing = draw->id();
             layers_.insert(layers_.begin() + at, std::move(group));
             layers_.insert(layers_.begin() + at, std::move(draw));
             layers_.insert(layers_.begin() + at, std::move(base));
-            at += 3;
+            gids[i] = gid;
         }
         if (firstDrawing) activeIndex_ = size_t(std::max(0, layerIndex(firstDrawing)));
+        else if (activeIndex_ >= layers_.size()) activeIndex_ = layers_.size() - 1;
     } else {
         activeIndex_ = size_t(std::max(0, layerIndex(bordersId)));
     }

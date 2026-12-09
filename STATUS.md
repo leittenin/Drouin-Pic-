@@ -2,6 +2,12 @@
 
 Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
+## 0.11.1 — Ajustes de perspectiva e quadrinhos
+
+- No celular, ao abrir Perspectiva ou Quadrinhos a página se ajusta sozinha ao espaço acima do painel (nada fica escondido atrás dele); botão "Minimizar" reduz o painel a uma faixa com as ações principais (e a página se reajusta)
+- "Atualizar quadros" agora também move o recorte de cada quadro para o novo formato (o desenho já feito fica), cria camada para quadros novos e mantém a dos excluídos; tudo num só desfazer. A opção de camada por quadro pode ser ligada depois
+- Motor: 547 verificações (recorte acompanha o quadro, desenho preservado, quadro novo ganha grupo, desfazer)
+
 ## 0.11.0 — Conforto para os olhos, perspectiva e quadrinhos
 
 - Conforto para os olhos: "Escurecer o papel" e "Papel morno" (menu do zoom ou Ferramentas → Conforto). Só muda o que aparece na tela (multiplicação na GPU sobre o papel); desenho, exportações, conta-gotas e gravações continuam com as cores reais

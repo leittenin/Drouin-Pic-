@@ -1506,6 +1506,23 @@ static void testComicPanels() {
     const Color e = aa.samplePixel(10, 30);
     CHECK(e.r > 0.3f && e.r < 0.7f);
     CHECK(aa.applyComicPanels({}, 3, {0, 0, 0, 1}, false, {1, 1, 1, 1}, 0) == 0);
+    // Updating with groups: the clip follows the panel's new shape, drawings stay, new panels get layers.
+    Document up(400, 300);
+    std::vector<uint32_t> groups;
+    const uint32_t ub = up.applyComicPanels({{20, 20, 170, 260}, {210, 20, 170, 260}}, 4, {0, 0, 0, 1}, true, {1, 1, 1, 1}, 0, &groups);
+    CHECK(ub != 0 && groups.size() == 2 && groups[0] != 0 && groups[1] != 0);
+    BrushParams wide = hardBlack(80); wide.color = {1, 0, 0, 1};
+    line(up, wide, {10, 150}, {260, 150}, 1.0f, 30);
+    CHECK(up.samplePixel(230, 150).g > 0.9f);                       // clipped: not in panel 2 nor gutter
+    const size_t before = up.layers().size();
+    const uint32_t ub2 = up.applyComicPanels({{20, 20, 260, 260}, {300, 20, 80, 120}, {300, 160, 80, 120}}, 4, {0, 0, 0, 1}, true,
+                                             {1, 1, 1, 1}, ub, &groups);
+    CHECK(ub2 == ub && groups.size() == 3 && up.layers().size() == before + 3);
+    CHECK(up.samplePixel(230, 150).r > 0.9f && up.samplePixel(230, 150).g < 0.1f);  // the kept drawing now shows there
+    CHECK(up.samplePixel(100, 150).g < 0.1f);                                         // and still inside
+    CHECK(up.samplePixel(290, 150).g > 0.9f);                                         // new gutter: clear
+    CHECK(up.undo());
+    CHECK(up.samplePixel(230, 150).g > 0.9f && up.layers().size() == before);         // one undo restores all
 }
 
 int main() {

@@ -50,6 +50,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -276,6 +278,8 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
     val saveStatus by vm.saveStatus.collectAsState()
     val picking by vm.picking.collectAsState()
     var panel by remember { mutableStateOf(Panel.None) }
+    var guideCompact by remember { mutableStateOf(false) }
+    var guidePanelTop by remember { mutableStateOf(0f) }
     // Perspective points / comic panels are editable on the canvas while their panel is open.
     LaunchedEffect(panel) {
         vm.setGuideEdit(when (panel) {
@@ -419,9 +423,20 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
             val wide = maxWidth >= 600.dp
             val showPanel = !immersive && panel in setOf(Panel.Brush, Panel.Color, Panel.Layers, Panel.Tools, Panel.Symmetry, Panel.Text, Panel.Export, Panel.Record, Panel.AnimSettings, Panel.AnimFrame, Panel.Perspective, Panel.Comic)
             val quick = !immersive && !picking && panel == Panel.None && (tool == Tool.Brush || tool == Tool.Eraser)
+            // Perspective/comic editing on a phone: the page fits into the space above the
+            // panel, so nothing being edited hides behind it.
+            val editingGuides = panel == Panel.Perspective || panel == Panel.Comic
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            LaunchedEffect(editingGuides, guideCompact, guidePanelTop > 0f, wide) {
+                if (!editingGuides || wide || guidePanelTop <= 0f) return@LaunchedEffect
+                delay(280)  // let the panel finish opening/resizing
+                val top = with(density) { 96.dp.toPx() }
+                vm.fitAbovePanel(top, guidePanelTop - with(density) { 12.dp.toPx() })
+            }
             val panelBox: @Composable (Modifier) -> Unit = { m ->
                 Box(
                     m.glass(RoundedCornerShape(Dp.R.lg))
+                        .onGloballyPositioned { if (editingGuides) guidePanelTop = it.positionInRoot().y }
                         .padding(14.dp),
                 ) {
                     // Switching panels: the new one rises in while the old one fades out.
@@ -444,8 +459,8 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                         Panel.Record -> RecordPanel(vm)
                         Panel.AnimSettings -> AnimSettingsPanel(vm)
                         Panel.AnimFrame -> AnimFramePanel(vm) { panel = Panel.None }
-                        Panel.Perspective -> PerspectivePanel(vm)
-                        Panel.Comic -> ComicPanel(vm)
+                        Panel.Perspective -> PerspectivePanel(vm, guideCompact) { guideCompact = !guideCompact }
+                        Panel.Comic -> ComicPanel(vm, guideCompact) { guideCompact = !guideCompact }
                         else -> Unit
                     }
                     }
@@ -1188,10 +1203,14 @@ private fun GuideHandles(vm: CanvasViewModel) {
 }
 
 @Composable
-private fun PerspectivePanel(vm: CanvasViewModel) {
+private fun PerspectivePanel(vm: CanvasViewModel, compact: Boolean, onToggleCompact: () -> Unit) {
     val p by vm.perspective.collectAsState()
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        BasicText("Perspectiva", style = Dp.title)
+        GuideHeader("Perspectiva", compact, onToggleCompact)
+        if (compact) {
+            if (p.mode > 0) ToggleRow("Assistência de desenho", p.assist) { vm.setPerspectiveAssist(it) }
+            return@Column
+        }
         Segmented(listOf("Desligada", "1 ponto", "2 pontos", "3 pontos"), p.mode, { vm.setPerspectiveMode(it) }, Modifier.fillMaxWidth())
         if (p.mode > 0) {
             ToggleRow("Assistência de desenho", p.assist) { vm.setPerspectiveAssist(it) }
@@ -1209,13 +1228,21 @@ private fun PerspectivePanel(vm: CanvasViewModel) {
 }
 
 @Composable
-private fun ComicPanel(vm: CanvasViewModel) {
+private fun ComicPanel(vm: CanvasViewModel, compact: Boolean, onToggleCompact: () -> Unit) {
     val p by vm.panels.collectAsState()
     val sel by vm.selectedPanel.collectAsState()
     val st by vm.state.collectAsState()
     val short = minOf(st.canvasWidth, st.canvasHeight).toFloat().coerceAtLeast(1f)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        BasicText("Quadrinhos", style = Dp.title)
+        GuideHeader("Quadrinhos", compact, onToggleCompact)
+        if (compact) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SmallButton("Dividir ↔", Modifier.weight(1f), enabled = sel >= 0) { vm.splitPanel(vertical = true) }
+                SmallButton("Dividir ↕", Modifier.weight(1f), enabled = sel >= 0) { vm.splitPanel(vertical = false) }
+                SmallButton(if (p.bordersLayer == 0) "Aplicar" else "Atualizar", Modifier.weight(1f), accent = true) { vm.applyPanels() }
+            }
+            return@Column
+        }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             vm.panelTemplates.forEachIndexed { i, name -> Chip(name, selected = p.template == i) { vm.applyPanelTemplate(i) } }
         }
@@ -1234,12 +1261,21 @@ private fun ComicPanel(vm: CanvasViewModel) {
             SmallButton("Excluir", Modifier.weight(1f), enabled = sel >= 0) { vm.deletePanel() }
         }
         val first = p.bordersLayer == 0
-        if (first) ToggleRow("Uma camada por quadro (o desenho não passa da borda)", p.layerPerPanel) { vm.setPanelStyle(layerPerPanel = it) }
-        SmallButton(if (first) "Aplicar na página" else "Atualizar bordas", Modifier.fillMaxWidth(), accent = true) { vm.applyPanels() }
+        ToggleRow("Uma camada por quadro (o desenho não passa da borda)", p.layerPerPanel) { vm.setPanelStyle(layerPerPanel = it) }
+        SmallButton(if (first) "Aplicar na página" else "Atualizar quadros", Modifier.fillMaxWidth(), accent = true) { vm.applyPanels() }
         BasicText(
             if (first) "As bordas vão para a camada \"Bordas dos quadros\", no topo. Dá para voltar aqui, mudar os quadros e atualizar."
-            else "As bordas da camada \"Bordas dos quadros\" são redesenhadas; as camadas de cada quadro continuam como estão.",
+            else "Atualizar redesenha as bordas e leva o recorte de cada quadro para o novo formato; o que você já desenhou fica. Quadros novos ganham camada; os excluídos mantêm a camada (apague-a se quiser).",
             style = Dp.small,
         )
+    }
+}
+
+/** Title of a guide panel with the minimise/expand button. */
+@Composable
+private fun GuideHeader(title: String, compact: Boolean, onToggle: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        BasicText(title, style = Dp.title, modifier = Modifier.weight(1f))
+        SmallButton(if (compact) "Expandir ▴" else "Minimizar ▾", Modifier.width(118.dp)) { onToggle() }
     }
 }
