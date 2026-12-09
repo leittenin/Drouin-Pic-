@@ -62,6 +62,18 @@ internal object NativeEngine {
     external fun nativeFill(handle: Long, x: Float, y: Float, argb: Int, tolerance: Float, allLayers: Boolean, gapClose: Int, expand: Int): Boolean
     external fun nativeFlatten(handle: Long, withPaper: Boolean): IntArray?
     external fun nativeExport(handle: Long, format: Int, path: String, dpi: Float): Boolean
+    external fun nativeSetAnimation(handle: Long, enabled: Boolean, playFrame: Int, onionCount: Int, onionOpacity: Float,
+                                    tint: Boolean, background: Boolean, foreground: Boolean)
+    external fun nativeFrameAction(handle: Long, action: Int, a: Int, b: Int): Int
+    external fun nativeCurrentFrame(handle: Long): Int
+    external fun nativeGetMeta(handle: Long): ByteArray
+    external fun nativeSetMeta(handle: Long, meta: ByteArray)
+    external fun nativeCaptureAnimFrame(handle: Long, frame: Int, w: Int, h: Int): IntArray?
+    external fun nativeGifCreate(): Long
+    external fun nativeGifSample(gif: Long, px: IntArray, w: Int, h: Int)
+    external fun nativeGifBegin(gif: Long, path: String, w: Int, h: Int, loops: Int): Boolean
+    external fun nativeGifFrame(gif: Long, px: IntArray, delayCs: Int): Boolean
+    external fun nativeGifEnd(gif: Long): Boolean
     external fun nativeCaptureFrame(handle: Long, mode: Int, w: Int, h: Int, screenW: Int, screenH: Int): IntArray?
     external fun nativeSetBrushTaper(handle: Long, start: Float, end: Float, minSize: Float, fingerPressure: Float)
     external fun nativeSetBrushColorJitter(handle: Long, hue: Float, sat: Float, value: Float, perStroke: Boolean)
@@ -185,6 +197,19 @@ class Engine private constructor(private val handle: Long) {
         NativeEngine.nativeSetBrushTaper(handle, b.taperStart, b.taperEnd, b.taperMin, b.fingerPressure)
         NativeEngine.nativeSetBrushColorJitter(handle, if (eraser) 0f else b.hueJitter, if (eraser) 0f else b.satJitter, if (eraser) 0f else b.valJitter, b.colorJitterPerStroke)
     }
+
+    // ---- animation (frames = top-level layers/groups, bottom first)
+    fun setAnimation(enabled: Boolean, playFrame: Int, onionCount: Int, onionOpacity: Float, tint: Boolean, background: Boolean, foreground: Boolean) =
+        NativeEngine.nativeSetAnimation(handle, enabled, playFrame, onionCount, onionOpacity, tint, background, foreground)
+    fun newFrame() = NativeEngine.nativeFrameAction(handle, 0, 0, 0) == 1
+    fun selectFrame(f: Int) = NativeEngine.nativeFrameAction(handle, 1, f, 0) == 1
+    fun moveFrame(from: Int, to: Int) = NativeEngine.nativeFrameAction(handle, 2, from, to) == 1
+    fun currentFrame() = NativeEngine.nativeCurrentFrame(handle)
+    var meta: String
+        get() = String(NativeEngine.nativeGetMeta(handle), Charsets.UTF_8)
+        set(v) = NativeEngine.nativeSetMeta(handle, v.toByteArray(Charsets.UTF_8))
+    /** GL thread only. */
+    fun captureAnimFrame(frame: Int, w: Int, h: Int): IntArray? = NativeEngine.nativeCaptureAnimFrame(handle, frame, w, h)
 
     /** GL thread only. mode 0 = whole canvas, 1 = current screen view. */
     fun captureFrame(mode: Int, w: Int, h: Int, screenW: Int = 0, screenH: Int = 0): IntArray? =

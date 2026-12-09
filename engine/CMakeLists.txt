@@ -24,6 +24,8 @@ add_library(drouin_engine STATIC
     src/fill.cpp
     src/view.cpp
     src/fileio.cpp
+    src/anim.cpp
+    src/gif.cpp
 )
 target_include_directories(drouin_engine PUBLIC include)
 target_link_libraries(drouin_engine PUBLIC ZLIB::ZLIB)

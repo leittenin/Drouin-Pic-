@@ -85,6 +85,8 @@ bool saveDocument(const DocumentSnapshot& s, const std::string& path, std::strin
             }
         }
     }
+    if (!s.meta.empty())
+        ok = ok && writeChunk(f, "META", std::vector<uint8_t>(s.meta.begin(), s.meta.end()));
     ok = ok && writeChunk(f, "IEND", {});
     ok = (std::fflush(f) == 0) && ok;
     ok = (std::fclose(f) == 0) && ok;
@@ -169,6 +171,8 @@ std::unique_ptr<Document> loadDocument(const std::string& path, std::string* err
             }
             for (auto& ld : snap.layers)
                 if (ld.id == lid) { (isMask ? ld.mask : ld.tiles).emplace_back(k, std::move(tile)); break; }
+        } else if (!std::memcmp(type, "META", 4)) {
+            snap.meta.assign((const char*)payload, len);
         } else if (!std::memcmp(type, "IEND", 4)) {
             haveEnd = true;
             break;

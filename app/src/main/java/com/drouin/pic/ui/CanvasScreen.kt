@@ -80,7 +80,7 @@ import com.drouin.pic.engine.ViewAction
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
-private enum class Panel { None, Brush, Color, Layers, View, Tools, Symmetry, Text, Export, Record }
+private enum class Panel { None, Brush, Color, Layers, View, Tools, Symmetry, Text, Export, Record, AnimSettings, AnimFrame }
 
 @Composable
 fun CanvasScreen(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (Boolean) -> Unit) {
@@ -375,7 +375,7 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
         BoxWithConstraints(Modifier.fillMaxSize()) {
             // Tablets and wide windows: tools on the left edge, panels docked on the right.
             val wide = maxWidth >= 600.dp
-            val showPanel = !immersive && panel in setOf(Panel.Brush, Panel.Color, Panel.Layers, Panel.Tools, Panel.Symmetry, Panel.Text, Panel.Export, Panel.Record)
+            val showPanel = !immersive && panel in setOf(Panel.Brush, Panel.Color, Panel.Layers, Panel.Tools, Panel.Symmetry, Panel.Text, Panel.Export, Panel.Record, Panel.AnimSettings, Panel.AnimFrame)
             val quick = !immersive && !picking && panel == Panel.None && (tool == Tool.Brush || tool == Tool.Eraser)
             val panelBox: @Composable (Modifier) -> Unit = { m ->
                 Box(
@@ -392,6 +392,8 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                         Panel.Text -> TextPanel(vm) { panel = Panel.None }
                         Panel.Export -> ExportPanel(vm) { panel = Panel.None }
                         Panel.Record -> RecordPanel(vm)
+                        Panel.AnimSettings -> AnimSettingsPanel(vm)
+                        Panel.AnimFrame -> AnimFramePanel(vm) { panel = Panel.None }
                         else -> Unit
                     }
                 }
@@ -424,6 +426,8 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                 if (!immersive && tool == Tool.Liquify && state.liquifying) LiquifyBar(vm)
                 if (!immersive && tool == Tool.Fill && panel == Panel.None) FillBar(vm)
                 if (!immersive && tool == Tool.Shape && panel == Panel.None) ShapeBar(vm)
+                val animOn = vm.anim.collectAsState().value.enabled
+                if (!immersive && animOn) AnimTimeline(vm, panel) { panel = it }
                 if (!wide) {
                     AnimatedVisibility(quick, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
                         QuickAdjust(vm, Modifier.padding(bottom = 8.dp)) { panel = Panel.Brush }
@@ -707,6 +711,10 @@ private fun ToolsPanel(vm: CanvasViewModel, open: (Panel) -> Unit) {
             ToolTile(Glyph.Export, "Exportar", active = false) { open(Panel.Export) }
             val rec by vm.recordScreen.collectAsState()
             ToolTile(Glyph.Record, "Gravação", active = rec) { open(Panel.Record) }
+            val animOn by vm.anim.collectAsState()
+            ToolTile(Glyph.Film, "Animação", active = animOn.enabled) {
+                if (!animOn.enabled) { vm.setAnimationEnabled(true); open(Panel.None) } else open(Panel.AnimSettings)
+            }
         }
     }
 }
@@ -864,5 +872,129 @@ private fun RecordPanel(vm: CanvasViewModel) {
             SmallButton("Manter", Modifier.weight(1f)) { confirmDelete = false }
             SmallButton("Apagar", Modifier.weight(1f), accent = true) { vm.deleteRecordings(); confirmDelete = false }
         }
+    }
+}
+
+// ------------------------------------------------------------------ animation
+
+/** Timeline above the toolbar: play, frames (tap = select, tap again = options), add, settings. */
+@Composable
+private fun AnimTimeline(vm: CanvasViewModel, panel: Panel, setPanel: (Panel) -> Unit) {
+    val frames by vm.frames.collectAsState()
+    val current by vm.currentFrame.collectAsState()
+    val playing by vm.playing.collectAsState()
+    val thumbs by vm.thumbnails.collectAsState()
+    val scroll = rememberScrollState()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    LaunchedEffect(current, frames.size) {
+        val cell = with(density) { 60.dp.toPx() }
+        val target = (current * cell - scroll.viewportSize / 2f + cell / 2f).roundToInt().coerceIn(0, scroll.maxValue.coerceAtLeast(0))
+        if (playing) scroll.scrollTo(target) else scroll.animateScrollTo(target)
+    }
+    Row(
+        Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(20.dp)).background(Dp.Surface)
+            .border(1.dp, Dp.Hairline, RoundedCornerShape(20.dp)).padding(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(48.dp).clip(CircleShape).background(if (playing) Dp.Accent else Dp.AccentSoft).pressable(onClick = { vm.togglePlayback() }),
+            contentAlignment = Alignment.Center,
+        ) { GlyphIcon(if (playing) Glyph.Pause else Glyph.Play, if (playing) Dp.OnAccent else Dp.Accent) }
+        Spacer(Modifier.width(6.dp))
+        Row(Modifier.weight(1f).horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            frames.forEach { f ->
+                val sel = f.index == current
+                Column(
+                    Modifier.width(56.dp).pressable(pressedScale = 0.94f, onClick = {
+                        if (sel && !playing) setPanel(if (panel == Panel.AnimFrame) Panel.None else Panel.AnimFrame) else vm.selectFrame(f.index)
+                    }),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        Modifier.size(56.dp, 42.dp).clip(RoundedCornerShape(8.dp)).background(Color.White)
+                            .border(if (sel) 2.dp else 1.dp, if (sel) Dp.Accent else Dp.Hairline, RoundedCornerShape(8.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        thumbs[f.id]?.let { androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize().padding(2.dp)) }
+                        if (f.hold > 1) Box(Modifier.align(Alignment.TopEnd).padding(2.dp).clip(RoundedCornerShape(5.dp)).background(Dp.Accent).padding(horizontal = 4.dp)) {
+                            BasicText("×${f.hold}", style = Dp.small.copy(color = Dp.OnAccent))
+                        }
+                    }
+                    BasicText("${f.index + 1}", style = Dp.small.copy(color = if (sel) Dp.Accent else Dp.TextMuted))
+                }
+            }
+            Box(
+                Modifier.size(56.dp, 42.dp).clip(RoundedCornerShape(8.dp)).border(1.dp, Dp.Hairline, RoundedCornerShape(8.dp))
+                    .pressable(onClick = { vm.addFrame() }),
+                contentAlignment = Alignment.Center,
+            ) { GlyphIcon(Glyph.Plus, Dp.Text) }
+        }
+        Spacer(Modifier.width(6.dp))
+        Box(
+            Modifier.size(44.dp).clip(CircleShape).background(if (panel == Panel.AnimSettings) Dp.AccentSoft else Dp.Track)
+                .pressable(onClick = { setPanel(if (panel == Panel.AnimSettings) Panel.None else Panel.AnimSettings) }),
+            contentAlignment = Alignment.Center,
+        ) { GlyphIcon(Glyph.More, if (panel == Panel.AnimSettings) Dp.Accent else Dp.Text) }
+    }
+}
+
+@Composable
+private fun AnimFramePanel(vm: CanvasViewModel, onDone: () -> Unit) {
+    val frames by vm.frames.collectAsState()
+    val current by vm.currentFrame.collectAsState()
+    val fps = vm.anim.collectAsState().value.fps
+    val f = frames.getOrNull(current) ?: return
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        BasicText("Quadro ${f.index + 1} de ${frames.size}" + if (f.isGroup) " · grupo" else "", style = Dp.title)
+        PillSlider("Duração", (f.hold - 1) / 23f, if (f.hold == 1) "1 quadro" else "${f.hold} quadros · %.2f s".format(f.hold.toFloat() / fps),
+            { vm.setHold(f.index, 1 + (it * 23).roundToInt()) })
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallButton("◀ Antes", Modifier.weight(1f), enabled = f.index > 0) { vm.moveFrame(f.index, f.index - 1) }
+            SmallButton("Depois ▶", Modifier.weight(1f), enabled = f.index < frames.size - 1) { vm.moveFrame(f.index, f.index + 1) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallButton("Duplicar", Modifier.weight(1f)) { vm.duplicateFrame(f.index) }
+            SmallButton("Excluir", Modifier.weight(1f), enabled = frames.size > 1) { vm.deleteFrame(f.index); onDone() }
+        }
+        BasicText("Cada camada ou grupo do topo da lista de camadas é um quadro. Use um grupo para desenhar um quadro em várias camadas.", style = Dp.small)
+    }
+}
+
+@Composable
+private fun AnimSettingsPanel(vm: CanvasViewModel) {
+    val a by vm.anim.collectAsState()
+    var exportFmt by remember { mutableStateOf(CanvasViewModel.AnimExport.GIF) }
+    var gifSize by remember { mutableStateOf(720) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+        if (uri != null) vm.exportAnimation(exportFmt, gifSize, uri)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        BasicText("Animação", style = Dp.title)
+        ToggleRow("Modo animação", a.enabled) { vm.setAnimationEnabled(it) }
+        Segmented(CanvasViewModel.PlayMode.entries.map { it.label }, a.mode.ordinal, { i -> vm.updateAnimation { it.copy(mode = CanvasViewModel.PlayMode.entries[i]) } }, Modifier.fillMaxWidth())
+        PillSlider("Velocidade", (a.fps - 1) / 59f, "${a.fps} quadros/s", { v -> vm.updateAnimation { it.copy(fps = 1 + (v * 59).roundToInt()) } })
+        SectionLabel("Papel vegetal (onion skin)")
+        PillSlider("Quadros vizinhos", a.onionCount / 12f, if (a.onionCount == 0) "desligado" else "${a.onionCount} antes e depois",
+            { v -> vm.updateAnimation { it.copy(onionCount = (v * 12).roundToInt()) } })
+        if (a.onionCount > 0) {
+            PillSlider("Opacidade", a.onionOpacity, pct(a.onionOpacity), { v -> vm.updateAnimation { it.copy(onionOpacity = v) } })
+            ToggleRow("Cores (anteriores vermelho, próximos verde)", a.onionTint) { on -> vm.updateAnimation { it.copy(onionTint = on) } }
+        }
+        ToggleRow("Primeiro quadro é o fundo", a.background) { on -> vm.updateAnimation { it.copy(background = on) } }
+        ToggleRow("Último quadro fica na frente", a.foreground) { on -> vm.updateAnimation { it.copy(foreground = on) } }
+        SectionLabel("Exportar")
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            CanvasViewModel.AnimExport.entries.forEach { f -> Chip(f.label, selected = f == exportFmt) { exportFmt = f } }
+        }
+        if (exportFmt == CanvasViewModel.AnimExport.GIF)
+            Segmented(listOf("480 px", "720 px", "1080 px"), when (gifSize) { 480 -> 0; 1080 -> 2; else -> 1 }, { gifSize = listOf(480, 720, 1080)[it] }, Modifier.fillMaxWidth())
+        BasicText(
+            when (exportFmt) {
+                CanvasViewModel.AnimExport.GIF -> "Repete sozinho em qualquer lugar (redes, mensagens). Até 256 cores."
+                CanvasViewModel.AnimExport.MP4 -> "Vídeo nítido e leve. Em modo repetir, a animação se repete até durar uns 6 segundos."
+                CanvasViewModel.AnimExport.PNG -> "Cada quadro em tamanho cheio, para editar em outro programa."
+            }, style = Dp.small,
+        )
+        SmallButton("Exportar animação", Modifier.fillMaxWidth(), accent = true) { launcher.launch(vm.animationFileName(exportFmt)) }
     }
 }

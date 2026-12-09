@@ -105,12 +105,14 @@ uniform float uOpacity;
 uniform float uUseBase;
 uniform int uMode;
 uniform vec2 uScreen;
+uniform vec4 uTint;
 out vec4 fragColor;
 )") + kBlendGlsl + R"(
 void main() {
     float k = uOpacity * texture(uMask, vUv).a;
     if (uUseBase > 0.5) k *= texture(uBase, vUv).a * texture(uBaseMask, vUv).a;
     vec4 src = texture(uColor, vUv) * k;
+    src.rgb = mix(src.rgb, uTint.rgb * src.a, uTint.a);
     if (uMode == 0) { fragColor = src; return; }
     vec4 dst = texture(uDst, gl_FragCoord.xy / uScreen);
     fragColor = blendPremul(uMode, src, dst);
@@ -125,11 +127,14 @@ uniform sampler2D uBase;
 uniform sampler2D uBaseMask;
 uniform float uOpacity;
 uniform float uUseBase;
+uniform vec4 uTint;
 out vec4 fragColor;
 void main() {
     float k = uOpacity * texture(uMask, vUv).a;
     if (uUseBase > 0.5) k *= texture(uBase, vUv).a * texture(uBaseMask, vUv).a;
-    fragColor = texture(uColor, vUv) * k;
+    vec4 src = texture(uColor, vUv) * k;
+    src.rgb = mix(src.rgb, uTint.rgb * src.a, uTint.a);
+    fragColor = src;
 })";
 
 // Full-screen composite of a group buffer onto its parent.
@@ -144,11 +149,13 @@ uniform sampler2D uDst;
 uniform float uOpacity;
 uniform int uMode;
 uniform vec2 uScreen;
+uniform vec4 uTint;
 out vec4 fragColor;
 )") + kBlendGlsl + R"(
 void main() {
     vec2 uv = gl_FragCoord.xy / uScreen;
     vec4 src = texture(uSrc, uv) * uOpacity;
+    src.rgb = mix(src.rgb, uTint.rgb * src.a, uTint.a);
     if (uMode == 0) { fragColor = src; return; }
     fragColor = blendPremul(uMode, src, texture(uDst, uv));
 })";
@@ -251,6 +258,7 @@ void GlRenderer::setupTileProgram(TileProgram& p, const char* fs) {
     p.size = glGetUniformLocation(p.id, "uSize");
     p.uv = glGetUniformLocation(p.id, "uUv");
     p.opacity = glGetUniformLocation(p.id, "uOpacity");
+    p.tint = glGetUniformLocation(p.id, "uTint");
     p.color = glGetUniformLocation(p.id, "uColor");
     p.mask = glGetUniformLocation(p.id, "uMask");
     p.base = glGetUniformLocation(p.id, "uBase");
@@ -298,6 +306,7 @@ void GlRenderer::onContextCreated(Document& doc) {
     uScrDst_ = glGetUniformLocation(screenProgram_, "uDst");
     uScrOpacity_ = glGetUniformLocation(screenProgram_, "uOpacity");
     uScrMode_ = glGetUniformLocation(screenProgram_, "uMode");
+    uScrTint_ = glGetUniformLocation(screenProgram_, "uTint");
     uScrScreen_ = glGetUniformLocation(screenProgram_, "uScreen");
 
     solidProgram_ = link(kQuadVs, kSolidFs);
@@ -525,7 +534,8 @@ void GlRenderer::drawLayerTiles(const Ctx& c, int idx, int advancedMode, GLuint 
     }
     const TileProgram& p = useTileProgram(advancedMode != 0);
     glUniformMatrix3fv(p.matrix, 1, GL_FALSE, c.m);
-    glUniform1f(p.opacity, layer.opacity());
+    glUniform1f(p.opacity, layer.opacity() * opMul_);
+    glUniform4fv(p.tint, 1, tint_);
     glUniform1f(p.useBase, base ? 1.0f : 0.0f);
     if (advancedMode) {
         glUniform1i(p.mode, advancedMode);
@@ -564,6 +574,8 @@ void GlRenderer::drawPlain(const Ctx& c, uint32_t layerId, float opacity, const 
     setBlend(BlendMode::Normal);
     glUniformMatrix3fv(p.matrix, 1, GL_FALSE, matrix);
     glUniform1f(p.opacity, opacity);
+    static const float kNoTint[4] = {0, 0, 0, 0};
+    glUniform4fv(p.tint, 1, kNoTint);
     glUniform1f(p.useBase, 0.0f);
     bindUnit(1, whiteTex_);
     bindUnit(2, whiteTex_);
@@ -600,7 +612,8 @@ void GlRenderer::compositeTexture(GLuint src, float opacity, BlendMode mode, Tar
     glUseProgram(screenProgram_);
     glUniform1i(uScrSrc_, 5);
     glUniform1i(uScrDst_, 4);
-    glUniform1f(uScrOpacity_, opacity);
+    glUniform1f(uScrOpacity_, opacity * opMul_);
+    glUniform4fv(uScrTint_, 1, tint_);
     glUniform1i(uScrMode_, int(mode));
     glUniform2f(uScrScreen_, float(width_), float(height_));
     bindUnit(5, src);
@@ -622,7 +635,15 @@ void GlRenderer::drawItem(const Ctx& c, int idx, int depth) {
         bindTarget(g);
         glClearColor(0, 0, 0, 0);
         glClear(GL_COLOR_BUFFER_BIT);
+        // The frame's onion look applies to the group as a whole, not to each child.
+        const float savedMul = opMul_;
+        float savedTint[4];
+        std::memcpy(savedTint, tint_, sizeof tint_);
+        opMul_ = 1.0f;
+        std::memset(tint_, 0, sizeof tint_);
         drawRange(c, c.doc->subtreeStart(idx), idx - 1, item.id(), depth + 1);
+        opMul_ = savedMul;
+        std::memcpy(tint_, savedTint, sizeof tint_);
         compositeTexture(g.tex[g.cur], item.opacity(), item.blend(), targets_[depth]);
         return;
     }
@@ -650,8 +671,18 @@ void GlRenderer::drawItem(const Ctx& c, int idx, int depth) {
 }
 
 void GlRenderer::drawRange(const Ctx& c, int lo, int hi, uint32_t parent, int depth) {
-    for (int idx = std::max(0, lo); idx <= hi; ++idx)
-        if (c.doc->layers()[idx]->parent() == parent) drawItem(c, idx, depth);
+    const bool anim = parent == 0 && c.doc->animation().enabled && rootLook_.size() == c.doc->layers().size();
+    for (int idx = std::max(0, lo); idx <= hi; ++idx) {
+        if (c.doc->layers()[idx]->parent() != parent) continue;
+        if (!anim) { drawItem(c, idx, depth); continue; }
+        const FrameLook& k = rootLook_[idx];
+        if (!k.show || k.opacity <= 0) continue;
+        opMul_ = k.opacity;
+        std::memcpy(tint_, k.tint, sizeof tint_);
+        drawItem(c, idx, depth);
+        opMul_ = 1.0f;
+        std::memset(tint_, 0, sizeof tint_);
+    }
 }
 
 void GlRenderer::rebuildOutline(const Document& doc) {
@@ -779,6 +810,17 @@ int GlRenderer::draw(Document& doc, const ViewTransform& view, double timeMs) {
     glBindSampler(4, 0);
     glBindSampler(5, 0);
 
+    // Animation: which frames show, and how (onion skins only on screen, never in captures).
+    rootLook_.clear();
+    if (doc.animation().enabled) {
+        rootLook_.assign(doc.layers().size(), FrameLook{});
+        const auto frames = doc.frameIndices();
+        const int cur = doc.currentFrame();
+        for (int f = 0; f < int(frames.size()); ++f)
+            rootLook_[frames[f]] = doc.frameLook(f, int(frames.size()), cur, !capturing_);
+    }
+    opMul_ = 1.0f;
+    std::memset(tint_, 0, sizeof tint_);
     drawRange(c, 0, int(doc.layers().size()) - 1, 0, 0);
 
     for (int u = 0; u < 4; ++u) glBindSampler(u, 0);

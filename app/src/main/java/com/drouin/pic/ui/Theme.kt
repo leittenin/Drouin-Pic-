@@ -41,6 +41,7 @@ object Dp {
     val Accent = Color(0xFFFF6B3D)
     val AccentDeep = Color(0xFFE2502A)
     val AccentSoft = Color(0x2EFF6B3D)
+    val OnAccent = Color(0xFF1A1310)  // text/icons on the accent colour
     val AccentGlow = Brush.radialGradient(listOf(Color(0x55FF6B3D), Color(0x00FF6B3D)))
     val Danger = Color(0xFFFF5A5A)
     val Positive = Color(0xFF7FD6A0)

@@ -133,6 +133,7 @@ void Document::pushState(std::shared_ptr<DocState> before, const std::string& la
     e.label = label;
     e.coalesceKey = coalesce;
     history_.push(std::move(e));
+    ++layoutGen_;
 }
 
 void swapEntryTiles(Document& doc, HistoryEntry& e, Layer* layer) {
@@ -151,6 +152,7 @@ bool Document::undo() {
     if (e.kind == HistoryEntry::Kind::State) restoreState(*e.state);
     else if (Layer* layer = layerById(e.layerId)) swapEntryTiles(*this, e, layer);
     history_.pushRedo(std::move(e));
+    ++layoutGen_;
     return true;
 }
 
@@ -162,6 +164,7 @@ bool Document::redo() {
     if (e.kind == HistoryEntry::Kind::State) restoreState(*e.state);
     else if (Layer* layer = layerById(e.layerId)) swapEntryTiles(*this, e, layer);
     history_.pushUndoKeepRedo(std::move(e));
+    ++layoutGen_;
     return true;
 }
 
@@ -328,7 +331,8 @@ uint32_t Document::newGroup(uint32_t aroundId) {
     const int i = layerIndex(aroundId);
     if (i < 0 || layers_.size() >= kMaxLayers || stroke_ || xform_ || liquify_) return 0;
     auto before = captureState();
-    auto g = std::make_unique<Layer>(nextLayerId_++, "Grupo " + std::to_string(nextLayerId_ - 1));
+    const uint32_t newId = nextLayerId_++;
+    auto g = std::make_unique<Layer>(newId, "Grupo " + std::to_string(newId));
     g->setGroup(true);
     g->setParent(layers_[i]->parent());
     const uint32_t gid = g->id();
@@ -598,6 +602,7 @@ DocumentSnapshot Document::snapshot() const {
     s.height = height_;
     s.background = background_;
     s.activeLayerId = activeLayerId();
+    s.meta = meta_;
     // While transforming, save the state from before the transform began.
     std::vector<const Layer*> src;
     const DocState* frozen = xform_ ? xform_->before.get() : liquifyBefore();
@@ -663,6 +668,7 @@ std::unique_ptr<Document> Document::fromSnapshot(const DocumentSnapshot& s) {
         doc->layers_.push_back(std::move(layer));
     }
     if (doc->layers_.empty()) doc->addLayer("Camada 1");
+    doc->meta_ = s.meta;
     doc->nextLayerId_ = maxId + 1;
     doc->markAllDirty();
     return doc;

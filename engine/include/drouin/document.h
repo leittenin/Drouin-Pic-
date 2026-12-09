@@ -38,7 +38,7 @@ struct DirtyTile {
 // Pseudo layer ids drawn by the renderer but not part of the layer stack.
 constexpr uint32_t kOverlayLayerId = 0xFFFFFFFFu;   // stroke prediction
 constexpr uint32_t kFloatingLayerId = 0xFFFFFFFEu;  // content being transformed
-constexpr size_t kMaxLayers = 100;
+constexpr size_t kMaxLayers = 300;  // animations use one layer per frame
 
 // 2D affine map: x' = a*x + c*y + tx, y' = b*x + d*y + ty
 struct Affine {
@@ -106,6 +106,25 @@ struct DocState {
 };
 
 // Immutable view of a document for saving on another thread.
+// Animation mode: every top-level item (layer or group) is one frame, bottom = frame 0.
+// Only the current frame is shown, with optional onion skins around it.
+struct Animation {
+    bool enabled = false;
+    int playFrame = -1;          // frame shown during playback/export (-1 = the active layer's frame)
+    int onionCount = 2;          // frames shown before and after the current one
+    float onionOpacity = 0.4f;   // opacity of the nearest onion frame (farther ones fade)
+    bool onionTint = true;       // previous frames red, next frames green
+    bool firstIsBackground = false;  // frame 0 always visible underneath
+    bool lastIsForeground = false;   // last frame always visible on top
+};
+
+// How one top-level item is drawn in animation mode.
+struct FrameLook {
+    bool show = true;
+    float opacity = 1.0f;   // multiplies the item's own opacity
+    float tint[4] = {0, 0, 0, 0};  // rgb + amount (onion colouring)
+};
+
 struct DocumentSnapshot {
     struct LayerData {
         uint32_t id;
@@ -126,6 +145,7 @@ struct DocumentSnapshot {
     Color background;
     std::vector<LayerData> layers;
     uint32_t activeLayerId = 0;
+    std::string meta;  // app data saved with the file (e.g. animation settings, JSON)
 };
 
 class Document {
@@ -266,6 +286,25 @@ public:
     // Final composited colour at a pixel (straight alpha) — eyedropper and tests.
     Color samplePixel(int x, int y) const;
 
+    // ---- Animation ----
+    void setAnimation(const Animation& a);
+    const Animation& animation() const { return anim_; }
+    // Indices (into layers()) of the top-level items, bottom first: one per frame.
+    std::vector<int> frameIndices() const;
+    int frameCount() const;
+    int frameOfLayer(uint32_t id) const;   // frame containing the layer (-1 if none)
+    int currentFrame() const;              // playFrame, or the active layer's frame
+    // Look of frame `f` among `count` with `current` on screen; onion only when asked.
+    FrameLook frameLook(int f, int count, int current, bool onion) const;
+    uint32_t frameItemId(int f) const;     // id of the frame's top-level item (0 if none)
+    uint32_t newFrame();                   // new top-level layer above the current frame
+    bool moveFrame(int from, int to);      // reorders whole frames
+    // Selects the frame for painting: its layer, or the top plain layer inside a group.
+    bool selectFrame(int f);
+    // Opaque app data stored in the file.
+    const std::string& meta() const { return meta_; }
+    void setMeta(const std::string& m) { meta_ = m; }
+
 private:
     struct StrokeState;
     struct LiquifyState;
@@ -341,6 +380,14 @@ private:
     std::unique_ptr<TransformState> xform_;
     std::unique_ptr<LiquifyState> liquify_;
     uint32_t structureVersion_ = 1;
+    uint32_t layoutGen_ = 1;     // bumped by every history step (layer order may have changed)
+    Animation anim_;
+    std::string meta_;
+    // Cached top-level visibility for the CPU compositor in animation mode.
+    mutable std::vector<uint8_t> animShow_;
+    mutable uint64_t animShowKey_ = 0;
+    mutable uint32_t animGen_ = 1;
+    bool animHidesRoot(int idx) const;
     uint32_t selectionVersion_ = 1;
 };
 

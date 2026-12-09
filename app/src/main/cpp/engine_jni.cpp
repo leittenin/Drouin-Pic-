@@ -25,6 +25,7 @@
 #include "drouin/preview.h"
 #include "drouin/export.h"
 #include "drouin/view.h"
+#include "drouin/gif.h"
 #include "gl_renderer.h"
 
 #define LOG_TAG "DrouinEngine"
@@ -990,6 +991,146 @@ Java_com_drouin_pic_engine_NativeEngine_nativeCaptureFrame(JNIEnv* env, jobject,
     jintArray out = env->NewIntArray(jsize(n));
     env->SetIntArrayRegion(out, 0, jsize(n), argb.data());
     return out;
+}
+
+// ---------------------------------------------------------------- animation
+
+JNIEXPORT void JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeSetAnimation(JNIEnv*, jobject, jlong h, jboolean enabled, jint playFrame,
+                                                           jint onionCount, jfloat onionOpacity, jboolean tint,
+                                                           jboolean background, jboolean foreground) {
+    auto* c = ctx(h);
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    c->drainLocked();
+    Animation a;
+    a.enabled = enabled;
+    a.playFrame = playFrame;
+    a.onionCount = onionCount;
+    a.onionOpacity = onionOpacity;
+    a.onionTint = tint;
+    a.firstIsBackground = background;
+    a.lastIsForeground = foreground;
+    c->doc->setAnimation(a);
+}
+
+// action: 0 new frame, 1 select frame a, 2 move frame a -> b. Returns 1 on success.
+JNIEXPORT jint JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeFrameAction(JNIEnv*, jobject, jlong h, jint action, jint a, jint b) {
+    auto* c = ctx(h);
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    c->drainLocked();
+    switch (action) {
+        case 0: return c->doc->newFrame() != 0 ? 1 : 0;
+        case 1: return c->doc->selectFrame(a) ? 1 : 0;
+        case 2: return c->doc->moveFrame(a, b) ? 1 : 0;
+        default: return 0;
+    }
+}
+
+JNIEXPORT jint JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeCurrentFrame(JNIEnv*, jobject, jlong h) {
+    auto* c = ctx(h);
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    return c->doc->currentFrame();
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeGetMeta(JNIEnv* env, jobject, jlong h) {
+    auto* c = ctx(h);
+    std::string m;
+    {
+        std::lock_guard<std::mutex> lock(c->docMutex);
+        m = c->doc->meta();
+    }
+    jbyteArray out = env->NewByteArray(jsize(m.size()));
+    env->SetByteArrayRegion(out, 0, jsize(m.size()), reinterpret_cast<const jbyte*>(m.data()));
+    return out;
+}
+
+JNIEXPORT void JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeSetMeta(JNIEnv* env, jobject, jlong h, jbyteArray meta) {
+    auto* c = ctx(h);
+    const std::string m = utf8(env, meta);
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    c->doc->setMeta(m);
+}
+
+// One animation frame rendered by the GPU (GL thread only), whole canvas fitted to w x h,
+// without onion skins. ARGB ints or null.
+JNIEXPORT jintArray JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeCaptureAnimFrame(JNIEnv* env, jobject, jlong h, jint frame, jint w, jint hh) {
+    auto* c = ctx(h);
+    std::vector<uint8_t> rgba;
+    {
+        std::lock_guard<std::mutex> lock(c->docMutex);
+        c->drainLocked();
+        if (c->doc->strokeActive()) return nullptr;
+        const Animation saved = c->doc->animation();
+        Animation a = saved;
+        a.enabled = true;
+        a.playFrame = frame;
+        c->doc->setAnimation(a);
+        ViewTransform v;
+        v.setCanvasSize(float(c->doc->width()), float(c->doc->height()));
+        v.fit(float(w), float(hh), 0.0f);
+        const bool ok = c->renderer.capture(*c->doc, v, w, hh, rgba);
+        c->doc->setAnimation(saved);
+        if (!ok) return nullptr;
+    }
+    const size_t n = size_t(w) * hh;
+    std::vector<jint> argb(n);
+    for (size_t i = 0; i < n; ++i)
+        argb[i] = jint((0xFFu << 24) | (uint32_t(rgba[i * 4]) << 16) | (uint32_t(rgba[i * 4 + 1]) << 8) | rgba[i * 4 + 2]);
+    jintArray out = env->NewIntArray(jsize(n));
+    env->SetIntArrayRegion(out, 0, jsize(n), argb.data());
+    return out;
+}
+
+// ---------------------------------------------------------------- GIF writer
+
+static std::vector<uint8_t> argbToRgba(JNIEnv* env, jintArray px) {
+    const jsize n = env->GetArrayLength(px);
+    std::vector<uint8_t> out(size_t(n) * 4);
+    jint* p = env->GetIntArrayElements(px, nullptr);
+    for (jsize i = 0; i < n; ++i) {
+        const uint32_t v = uint32_t(p[i]);
+        out[size_t(i) * 4] = uint8_t(v >> 16); out[size_t(i) * 4 + 1] = uint8_t(v >> 8);
+        out[size_t(i) * 4 + 2] = uint8_t(v); out[size_t(i) * 4 + 3] = 255;
+    }
+    env->ReleaseIntArrayElements(px, p, JNI_ABORT);
+    return out;
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeGifCreate(JNIEnv*, jobject) {
+    return reinterpret_cast<jlong>(new GifWriter());
+}
+
+JNIEXPORT void JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeGifSample(JNIEnv* env, jobject, jlong g, jintArray px, jint w, jint hh) {
+    const auto rgba = argbToRgba(env, px);
+    if (rgba.size() == size_t(w) * hh * 4) reinterpret_cast<GifWriter*>(g)->addPaletteSample(rgba.data(), w, hh);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeGifBegin(JNIEnv* env, jobject, jlong g, jstring path, jint w, jint hh, jint loops) {
+    auto* gw = reinterpret_cast<GifWriter*>(g);
+    gw->buildPalette();
+    return gw->begin(str(env, path), w, hh, loops);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeGifFrame(JNIEnv* env, jobject, jlong g, jintArray px, jint delayCs) {
+    const auto rgba = argbToRgba(env, px);
+    return reinterpret_cast<GifWriter*>(g)->addFrame(rgba.data(), delayCs);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeGifEnd(JNIEnv*, jobject, jlong g) {
+    auto* gw = reinterpret_cast<GifWriter*>(g);
+    const bool ok = gw->end();
+    delete gw;
+    return ok;
 }
 
 JNIEXPORT void JNICALL

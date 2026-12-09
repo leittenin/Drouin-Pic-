@@ -94,6 +94,7 @@ void Document::compositeRange(int lo, int hi, uint32_t parent, TileKey k, int i,
     for (int idx = std::max(0, lo); idx <= hi; ++idx) {
         const Layer& l = *layers_[idx];
         if (l.parent() != parent) continue;  // inside a child group: handled by that group
+        if (parent == 0 && animHidesRoot(idx)) continue;  // animation: other frames
         float s[4];
         if (sourceAt(idx, k, i, s)) blendPremul(l.blend(), s, d);
     }

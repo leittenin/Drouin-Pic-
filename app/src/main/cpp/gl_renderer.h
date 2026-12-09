@@ -105,7 +105,7 @@ private:
         bool ok = false;
         GLint matrix = -1, origin = -1, size = -1, uv = -1, opacity = -1;
         GLint color = -1, mask = -1, base = -1, baseMask = -1, useBase = -1;
-        GLint mode = -1, dst = -1, screen = -1;
+        GLint mode = -1, dst = -1, screen = -1, tint = -1;
     };
     TileProgram basic_, advanced_;
     void setupTileProgram(TileProgram& p, const char* fs);
@@ -115,7 +115,11 @@ private:
     GLint uLineMatrix_ = -1, uLineZoom_ = -1, uLineTime_ = -1, uLineSolid_ = -1;
     GLuint guideVao_ = 0, guideVbo_ = 0;
     int gridSpacing_ = 0;
-    GLint uScrSrc_ = -1, uScrDst_ = -1, uScrOpacity_ = -1, uScrMode_ = -1, uScrScreen_ = -1;
+    GLint uScrSrc_ = -1, uScrDst_ = -1, uScrOpacity_ = -1, uScrMode_ = -1, uScrScreen_ = -1, uScrTint_ = -1;
+    // Animation: look of each top-level item this frame, and the one being drawn.
+    std::vector<FrameLook> rootLook_;
+    float opMul_ = 1.0f;
+    float tint_[4] = {0, 0, 0, 0};
     uint32_t structureVersion_ = 0;
     std::unordered_map<TexKey, GLuint, TexKeyHash> textures_;
     std::unordered_set<GLuint> needsMips_;

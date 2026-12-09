@@ -23,7 +23,7 @@ enum class Glyph {
     Lock, Mask, Picker, Trash, Up, Down, Copy, Merge, Check, Close, FlipH, FlipV, Image, Clip,
     Folder, ChevronRight, ChevronDown, Swirl, Group,
     CatSketch, CatInk, CatPaint, CatOil, CatTexture, CatMine,
-    Fill, Shapes, Text, Symmetry, Export, Grid, Tools, Gallery, Record,
+    Fill, Shapes, Text, Symmetry, Export, Grid, Tools, Gallery, Record, Play, Pause, Film,
 }
 
 @Composable
@@ -335,6 +335,23 @@ private fun DrawScope.drawGlyph(g: Glyph, tint: Color) {
             val lens = Path().apply { moveTo(16f * u, 10.5f * u); lineTo(21f * u, 7.5f * u); lineTo(21f * u, 16.5f * u); lineTo(16f * u, 13.5f * u); close() }
             drawPath(lens, tint, style = stroke)
             drawCircle(tint, 2f * u, p(9.5f, 12f))
+        }
+        Glyph.Play -> {
+            val tri = Path().apply { moveTo(8f * u, 5f * u); lineTo(19f * u, 12f * u); lineTo(8f * u, 19f * u); close() }
+            drawPath(tri, tint)
+        }
+        Glyph.Pause -> {
+            drawRoundRect(tint, topLeft = p(6.5f, 5f), size = Size(3.8f * u, 14f * u), cornerRadius = CornerRadius(1f * u))
+            drawRoundRect(tint, topLeft = p(13.7f, 5f), size = Size(3.8f * u, 14f * u), cornerRadius = CornerRadius(1f * u))
+        }
+        Glyph.Film -> {
+            // three frames of a bouncing ball, the middle one solid
+            drawRoundRect(tint, topLeft = p(3f, 5f), size = Size(18f * u, 14f * u), cornerRadius = CornerRadius(2f * u), style = stroke)
+            drawLine(tint, p(9f, 5f), p(9f, 19f), strokeWidth = 1.2f * u)
+            drawLine(tint, p(15f, 5f), p(15f, 19f), strokeWidth = 1.2f * u)
+            drawCircle(tint.copy(alpha = 0.45f), 1.6f * u, p(6f, 15f))
+            drawCircle(tint, 1.9f * u, p(12f, 10f))
+            drawCircle(tint.copy(alpha = 0.45f), 1.6f * u, p(18f, 15f))
         }
     }
 }

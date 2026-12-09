@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.drouin.pic.engine.BlendMode
+import com.drouin.pic.engine.NativeEngine
 import com.drouin.pic.engine.BrushLibrary
 import com.drouin.pic.engine.BrushPreset
 import com.drouin.pic.engine.BrushPreviews
@@ -38,6 +39,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.io.File
+import kotlin.math.roundToInt
 import kotlin.math.min
 
 enum class Tool { Brush, Eraser, Select, Transform, Liquify, Fill, Shape }
@@ -256,6 +258,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             _engine.value = e
             dirty = !file.exists()  // a brand-new canvas is saved right away
             _saveStatus.value = if (dirty) SaveStatus.Pending else SaveStatus.Saved
+            loadAnimation(e)
             refreshAll()
             if (dirty) save()
             startRecorder(p)
@@ -271,6 +274,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     /** Saves, writes the gallery thumbnail and goes back to the gallery. */
     fun closeProject() {
         val e = _engine.value ?: return
+        stopPlayback()
         viewModelScope.launch(NonCancellable) {
             commitSessions()
             stopRecorder()
@@ -474,6 +478,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     /** Pushes the right settings into the engine just before a stroke begins. */
     fun prepareStroke(eraserTip: Boolean) {
         val e = _engine.value ?: return
+        if (playing.value) stopPlayback()  // drawing while it plays: back to the selected frame
         val useEraser = eraserTip || tool.value == Tool.Eraser
         val settings = if (useEraser) eraser.value else brush.value
         val c = color.value.rgb
@@ -919,7 +924,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = e.state()
         _layers.value = e.layers()
         _transformBox.value = e.transformBox()
-        if (layersPanelOpen) refreshThumbnails()
+        if (layersPanelOpen || anim.value.enabled) refreshThumbnails()
+        refreshFrames()
     }
 
     private fun afterEdit(changedPixels: Boolean = true) {
@@ -948,6 +954,311 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Saves now if anything changed (called when the app goes to the background). */
+    // ------------------------------------------------------------------ animation
+    // Every top-level layer or group is one frame (bottom = first), like an animation
+    // assistant: only the current frame shows, with onion skins around it.
+
+    enum class PlayMode(val label: String) { Loop("Repetir"), PingPong("Vai e volta"), Once("Uma vez") }
+    enum class AnimExport(val label: String, val mime: String, val ext: String) {
+        GIF("GIF", "image/gif", "gif"), MP4("MP4", "video/mp4", "mp4"), PNG("PNG (quadros em ZIP)", "application/zip", "zip"),
+    }
+    data class AnimSettings(
+        val enabled: Boolean = false,
+        val fps: Int = 12,
+        val mode: PlayMode = PlayMode.Loop,
+        val onionCount: Int = 2,
+        val onionOpacity: Float = 0.4f,
+        val onionTint: Boolean = true,
+        val background: Boolean = false,
+        val foreground: Boolean = false,
+        val holds: Map<Int, Int> = emptyMap(),   // frame item id -> how many frames it lasts
+    )
+    data class FrameInfo(val index: Int, val id: Int, val name: String, val isGroup: Boolean, val hold: Int)
+
+    val anim = MutableStateFlow(AnimSettings())
+    val playing = MutableStateFlow(false)
+    private val _frames = MutableStateFlow<List<FrameInfo>>(emptyList())
+    val frames: StateFlow<List<FrameInfo>> = _frames
+    private val _currentFrame = MutableStateFlow(0)
+    val currentFrame: StateFlow<Int> = _currentFrame
+    private var playJob: Job? = null
+    private var playFrame = -1
+
+    private fun refreshFrames() {
+        val ls = _layers.value
+        val a = anim.value
+        val roots = ls.filter { it.parent == 0 }.reversed()  // the list is top-first
+        _frames.value = roots.mapIndexed { i, l -> FrameInfo(i, l.id, l.name, l.isGroup, (a.holds[l.id] ?: 1).coerceAtLeast(1)) }
+        // Current frame: the top-level ancestor of the active layer.
+        val byId = ls.associateBy { it.id }
+        var cur = ls.firstOrNull { it.active }
+        var guard = 0
+        while (cur != null && cur.parent != 0 && guard++ < 64) cur = byId[cur.parent]
+        val idx = roots.indexOfFirst { it.id == cur?.id }
+        if (!playing.value) _currentFrame.value = idx.coerceAtLeast(0)
+    }
+
+    private fun loadAnimation(e: Engine) {
+        val a = runCatching {
+            val o = org.json.JSONObject(e.meta.ifBlank { "{}" }).optJSONObject("anim") ?: return@runCatching AnimSettings()
+            val holds = mutableMapOf<Int, Int>()
+            o.optJSONObject("holds")?.let { h -> h.keys().forEach { k -> k.toIntOrNull()?.let { id -> holds[id] = h.getInt(k).coerceIn(1, 48) } } }
+            AnimSettings(
+                enabled = o.optBoolean("enabled"),
+                fps = o.optInt("fps", 12).coerceIn(1, 60),
+                mode = PlayMode.entries.getOrElse(o.optInt("mode")) { PlayMode.Loop },
+                onionCount = o.optInt("onionCount", 2).coerceIn(0, 12),
+                onionOpacity = o.optDouble("onionOpacity", 0.4).toFloat().coerceIn(0f, 1f),
+                onionTint = o.optBoolean("onionTint", true),
+                background = o.optBoolean("background"),
+                foreground = o.optBoolean("foreground"),
+                holds = holds,
+            )
+        }.getOrDefault(AnimSettings())
+        anim.value = a
+        playing.value = false
+        playFrame = -1
+        pushAnimation(e)
+    }
+
+    private fun pushAnimation(e: Engine? = _engine.value) {
+        val a = anim.value
+        e?.setAnimation(a.enabled, if (playing.value) playFrame else -1, a.onionCount, a.onionOpacity, a.onionTint, a.background, a.foreground)
+        _frame.value++
+    }
+
+    /** Changes the settings, saves them in the project and redraws. */
+    fun updateAnimation(change: (AnimSettings) -> AnimSettings) {
+        val e = _engine.value ?: return
+        val before = anim.value
+        val a = change(before)
+        anim.value = a
+        val root = runCatching { org.json.JSONObject(e.meta.ifBlank { "{}" }) }.getOrDefault(org.json.JSONObject())
+        root.put("anim", org.json.JSONObject().apply {
+            put("enabled", a.enabled); put("fps", a.fps); put("mode", a.mode.ordinal)
+            put("onionCount", a.onionCount); put("onionOpacity", a.onionOpacity.toDouble()); put("onionTint", a.onionTint)
+            put("background", a.background); put("foreground", a.foreground)
+            put("holds", org.json.JSONObject().apply { a.holds.forEach { (id, n) -> if (n > 1) put(id.toString(), n) } })
+        })
+        e.meta = root.toString()
+        markDirty()
+        if (!a.enabled && playing.value) stopPlayback()
+        pushAnimation(e)
+        refreshFrames()
+        if (a.enabled && !before.enabled) refreshThumbnails()
+    }
+
+    fun setAnimationEnabled(on: Boolean) = updateAnimation { it.copy(enabled = on) }
+
+    fun selectFrame(i: Int) {
+        val e = _engine.value ?: return
+        if (playing.value) stopPlayback()
+        if (e.selectFrame(i)) { _currentFrame.value = i; afterEdit(changedPixels = false) }
+    }
+
+    fun addFrame() {
+        val e = _engine.value ?: return
+        if (playing.value) stopPlayback()
+        if (!e.newFrame()) { showMessage("Limite de quadros atingido (300 camadas no total)."); return }
+        afterEdit()
+    }
+
+    fun duplicateFrame(i: Int) {
+        val f = _frames.value.getOrNull(i) ?: return
+        val e = _engine.value ?: return
+        if (e.duplicateLayer(f.id) == 0) { showMessage("Limite de quadros atingido."); return }
+        val hold = f.hold
+        afterEdit()
+        // the copy keeps the frame's duration
+        val copy = _frames.value.getOrNull(i + 1)
+        if (copy != null && hold > 1) updateAnimation { a -> a.copy(holds = a.holds + (copy.id to hold)) }
+    }
+
+    fun deleteFrame(i: Int) {
+        val f = _frames.value.getOrNull(i) ?: return
+        val e = _engine.value ?: return
+        if (_frames.value.size <= 1 || !e.deleteLayer(f.id)) { showMessage("A animação precisa de pelo menos um quadro."); return }
+        afterEdit()
+    }
+
+    fun moveFrame(from: Int, to: Int) {
+        val e = _engine.value ?: return
+        if (e.moveFrame(from, to)) afterEdit()
+    }
+
+    fun setHold(i: Int, n: Int) {
+        val f = _frames.value.getOrNull(i) ?: return
+        updateAnimation { a -> a.copy(holds = if (n <= 1) a.holds - f.id else a.holds + (f.id to n.coerceIn(1, 48))) }
+    }
+
+    /** Frame order of one pass, as the play mode dictates. */
+    private fun playOrder(n: Int, mode: PlayMode): List<Int> = when {
+        n <= 0 -> emptyList()
+        mode == PlayMode.PingPong && n > 2 -> (0 until n) + (n - 2 downTo 1)
+        else -> (0 until n).toList()
+    }
+
+    fun togglePlayback() { if (playing.value) stopPlayback() else startPlayback() }
+
+    private fun startPlayback() {
+        val e = _engine.value ?: return
+        val list = _frames.value
+        if (list.size < 2) { showToast("Adicione quadros para animar"); return }
+        if (!anim.value.enabled) setAnimationEnabled(true)
+        playing.value = true
+        playJob?.cancel()
+        playJob = viewModelScope.launch {
+            val start = _currentFrame.value
+            var first = true
+            do {
+                val a = anim.value
+                val frames = _frames.value
+                val order = playOrder(frames.size, a.mode)
+                // first pass starts from the selected frame
+                val from = if (first) order.indexOf(start).coerceAtLeast(0) else 0
+                first = false
+                for (k in from until order.size) {
+                    val f = order[k]
+                    playFrame = f
+                    _currentFrame.value = f
+                    pushAnimation(e)
+                    val hold = frames.getOrNull(f)?.hold ?: 1
+                    delay((1000L * hold / anim.value.fps.coerceAtLeast(1)).coerceAtLeast(16))
+                }
+            } while (anim.value.mode != PlayMode.Once)
+            stopPlayback()
+        }
+    }
+
+    fun stopPlayback() {
+        if (!playing.value && playJob == null) return
+        playJob?.cancel()
+        playJob = null
+        playing.value = false
+        playFrame = -1
+        pushAnimation()
+        refreshFrames()
+    }
+
+    fun animationFileName(fmt: AnimExport): String {
+        val base = (_project.value?.name ?: "Drouin Pic").replace(Regex("[^\\p{L}\\p{N} _-]"), "").trim().ifEmpty { "Drouin Pic" }
+        return "$base - animação.${fmt.ext}"
+    }
+
+    /** Renders every frame on the GPU and writes the chosen format. `long` = long side in px. */
+    fun exportAnimation(fmt: AnimExport, long: Int, uri: Uri) {
+        val e = _engine.value ?: return
+        val frames = _frames.value
+        if (frames.isEmpty()) return
+        stopPlayback()
+        val a = anim.value
+        val st = e.state()
+        val ratio = st.canvasWidth.toFloat() / st.canvasHeight
+        fun even(v: Float, mult: Int) = ((v / mult).roundToInt() * mult).coerceAtLeast(mult * 2)
+        val (w, h) = when (fmt) {
+            AnimExport.MP4 -> if (ratio >= 1) 1088.coerceAtMost(even(st.canvasWidth.toFloat(), 16)).let { it to even(it / ratio, 16) }
+                              else 1088.coerceAtMost(even(st.canvasHeight.toFloat(), 16)).let { even(it * ratio, 16) to it }
+            AnimExport.GIF -> { val l = long.coerceAtMost(maxOf(st.canvasWidth, st.canvasHeight)); if (ratio >= 1) l to (l / ratio).roundToInt().coerceAtLeast(1) else (l * ratio).roundToInt().coerceAtLeast(1) to l }
+            AnimExport.PNG -> { val l = minOf(4096, maxOf(st.canvasWidth, st.canvasHeight)); if (ratio >= 1) l to (l / ratio).roundToInt().coerceAtLeast(1) else (l * ratio).roundToInt().coerceAtLeast(1) to l }
+        }
+        viewModelScope.launch {
+            _busy.value = "Preparando a animação…"
+            val app = getApplication<Application>()
+            val order = playOrder(frames.size, a.mode)
+            suspend fun grab(f: Int): IntArray? {
+                repeat(5) { onGl { it.captureAnimFrame(f, w, h) }?.let { px -> return px }; delay(200) }
+                return null
+            }
+            val msg: String? = try {
+                when (fmt) {
+                    AnimExport.GIF -> {
+                        val tmp = File(app.cacheDir, "anim-export.gif")
+                        val gif = NativeEngine.nativeGifCreate()
+                        var ok = true
+                        try {
+                            for (f in frames.indices) {
+                                _busy.value = "Analisando cores… ${f + 1}/${frames.size}"
+                                val px = grab(f) ?: run { ok = false; null } ?: break
+                                withContext(Dispatchers.Default) { NativeEngine.nativeGifSample(gif, px, w, h) }
+                            }
+                            ok = ok && withContext(Dispatchers.IO) { NativeEngine.nativeGifBegin(gif, tmp.absolutePath, w, h, if (a.mode == PlayMode.Once) -1 else 0) }
+                            for ((k, f) in order.withIndex()) {
+                                if (!ok) break
+                                _busy.value = "Gravando GIF… ${k + 1}/${order.size}"
+                                val px = grab(f) ?: run { ok = false; null } ?: break
+                                val cs = ((100f * frames[f].hold / a.fps).roundToInt()).coerceAtLeast(2)
+                                ok = withContext(Dispatchers.Default) { NativeEngine.nativeGifFrame(gif, px, cs) }
+                            }
+                        } finally {
+                            ok = withContext(Dispatchers.IO) { NativeEngine.nativeGifEnd(gif) } && ok
+                        }
+                        if (ok) copyTo(tmp, uri) else "Não foi possível montar o GIF."
+                    }
+                    AnimExport.MP4 -> {
+                        val tmp = File(app.cacheDir, "anim-export.mp4")
+                        // Loops repeat until the video lasts at least ~6 s.
+                        val passMs = order.sumOf { 1000L * frames[it].hold / a.fps }
+                        val passes = if (a.mode == PlayMode.Once) 1 else (6000L / passMs.coerceAtLeast(1) + 1).toInt().coerceIn(1, 50)
+                        val ok = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val enc = com.drouin.pic.rec.VideoEncoder(tmp, w, h, bitrate = 8_000_000)
+                                var pts = 0L
+                                var last: Bitmap? = null
+                                try {
+                                    for (p in 0 until passes) for ((k, f) in order.withIndex()) {
+                                        _busy.value = "Gravando vídeo… ${p * order.size + k + 1}/${passes * order.size}"
+                                        val px = withContext(Dispatchers.Main) { grab(f) } ?: error("captura")
+                                        val bmp = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+                                        enc.addFrame(bmp, pts)
+                                        pts += 1_000_000L * frames[f].hold / a.fps
+                                        last?.recycle(); last = bmp
+                                    }
+                                    last?.let { enc.addFrame(it, pts) }  // holds the last frame for its duration
+                                } finally {
+                                    last?.recycle()
+                                    enc.finish()
+                                }
+                            }.isSuccess
+                        }
+                        if (ok) copyTo(tmp, uri) else "Não foi possível montar o vídeo neste aparelho."
+                    }
+                    AnimExport.PNG -> {
+                        val ok = withContext(Dispatchers.IO) {
+                            runCatching {
+                                app.contentResolver.openOutputStream(uri)!!.use { os ->
+                                    java.util.zip.ZipOutputStream(os).use { zip ->
+                                        for (f in frames.indices) {
+                                            _busy.value = "Salvando quadros… ${f + 1}/${frames.size}"
+                                            val px = withContext(Dispatchers.Main) { grab(f) } ?: error("captura")
+                                            val bmp = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+                                            zip.putNextEntry(java.util.zip.ZipEntry("quadro_%03d.png".format(f + 1)))
+                                            bmp.compress(Bitmap.CompressFormat.PNG, 100, zip)
+                                            zip.closeEntry()
+                                            bmp.recycle()
+                                        }
+                                    }
+                                }
+                            }.isSuccess
+                        }
+                        if (ok) null else "Não foi possível salvar os quadros."
+                    }
+                }
+            } catch (t: Throwable) {
+                "Não foi possível exportar a animação."
+            }
+            _busy.value = null
+            if (msg == null) showToast("Animação exportada") else showMessage(msg)
+        }
+    }
+
+    private suspend fun copyTo(tmp: File, uri: Uri): String? = withContext(Dispatchers.IO) {
+        val ok = runCatching {
+            getApplication<Application>().contentResolver.openOutputStream(uri)!!.use { o -> tmp.inputStream().use { it.copyTo(o) } }
+        }.isSuccess
+        tmp.delete()
+        if (ok) null else "Não foi possível salvar no local escolhido."
+    }
+
     fun attachCanvas(h: CanvasHooks?) {
         hooks = h
         if (h != null) { requestStepFrame(); restartScreenLoop() } else endScreenSegment()

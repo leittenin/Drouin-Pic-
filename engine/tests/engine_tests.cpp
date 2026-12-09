@@ -6,6 +6,7 @@
 #include "drouin/preview.h"
 #include "drouin/export.h"
 #include "drouin/view.h"
+#include "drouin/gif.h"
 
 #include <chrono>
 #include <cstring>
@@ -1032,6 +1033,191 @@ static void testTaperAndFingerPressure() {
     CHECK(off.samplePixel(300, 58).r < 0.2f);
 }
 
+static void testAnimation() {
+    std::puts("animação: quadros, só o atual visível, fundo/primeiro plano, mover, salvar");
+    Document doc(300, 200);
+    BrushParams red = hardBlack(40); red.color = {1, 0, 0, 1};
+    BrushParams green = hardBlack(40); green.color = {0, 1, 0, 1};
+    BrushParams blue = hardBlack(40); blue.color = {0, 0, 1, 1};
+    dot(doc, red, 100, 100);                       // frame 0
+    const uint32_t f1 = doc.newFrame();            // frame 1, above frame 0
+    CHECK(f1 != 0 && doc.activeLayerId() == f1);
+    dot(doc, green, 100, 100);
+    doc.newFrame();                                // frame 2
+    dot(doc, blue, 200, 100);
+    CHECK(doc.frameCount() == 3);
+    // Off: everything composited.
+    CHECK(doc.samplePixel(100, 100).g > 0.9f);
+    Animation a; a.enabled = true;
+    doc.setAnimation(a);
+    CHECK(doc.currentFrame() == 2);
+    CHECK(doc.samplePixel(100, 100).r > 0.9f && doc.samplePixel(100, 100).g > 0.9f);  // paper: frames 0/1 hidden
+    CHECK(doc.samplePixel(200, 100).b > 0.9f && doc.samplePixel(200, 100).r < 0.1f);
+    CHECK(doc.selectFrame(0));
+    CHECK(doc.currentFrame() == 0);
+    CHECK(doc.samplePixel(100, 100).r > 0.9f && doc.samplePixel(100, 100).g < 0.1f);
+    CHECK(doc.samplePixel(200, 100).b > 0.9f && doc.samplePixel(200, 100).r > 0.9f);  // paper there
+    a.playFrame = 1; doc.setAnimation(a);
+    CHECK(doc.samplePixel(100, 100).g > 0.9f && doc.samplePixel(100, 100).r < 0.1f);
+    a.playFrame = -1; a.lastIsForeground = true; doc.setAnimation(a);
+    CHECK(doc.samplePixel(200, 100).b > 0.9f);     // frame 2 on top while frame 0 is current
+    // Onion look: neighbours shown faded and tinted, far ones hidden.
+    a.lastIsForeground = false; a.onionCount = 1; doc.setAnimation(a);
+    FrameLook k1 = doc.frameLook(1, 3, 0, true), k2 = doc.frameLook(2, 3, 0, true);
+    CHECK(k1.show && k1.opacity < 0.5f && k1.tint[3] > 0 && k1.tint[1] > k1.tint[0]);  // after = green
+    CHECK(!k2.show);
+    CHECK(!doc.frameLook(1, 3, 0, false).show);
+    // Move frame 2 to the front: it becomes frame 0.
+    const uint32_t blueId = doc.frameItemId(2);
+    CHECK(doc.moveFrame(2, 0));
+    CHECK(doc.frameItemId(0) == blueId);
+    CHECK(doc.frameCount() == 3);
+    CHECK(doc.undo());
+    CHECK(doc.frameItemId(2) == blueId);
+    CHECK(doc.moveFrame(0, 2));
+    CHECK(doc.frameItemId(2) != blueId && doc.frameItemId(1) == blueId);
+    // Groups count as one frame; selecting it picks its top plain layer.
+    Document g(100, 100);
+    const uint32_t l1 = g.activeLayerId();
+    const uint32_t grp = g.newGroup(l1);
+    CHECK(g.frameCount() == 1 && g.frameItemId(0) == grp);
+    CHECK(g.selectFrame(0) && g.activeLayerId() == l1);
+    // Settings are saved with the file.
+    doc.setMeta("{\"anim\":{\"fps\":12}}");
+    std::string err;
+    const std::string path = "/tmp/drouin_anim_test.dpic";
+    CHECK(saveDocument(doc.snapshot(), path, &err));
+    auto back = loadDocument(path, &err);
+    CHECK(back && back->meta() == doc.meta() && back->frameCount() == 3);
+}
+
+// Minimal GIF reader (same rules as common decoders) to check the writer.
+static bool readGif(const std::vector<uint8_t>& d, int& w, int& h, std::vector<uint8_t>& pal,
+                    std::vector<std::vector<uint8_t>>& frames, std::vector<int>& delays, bool& loops) {
+    if (d.size() < 13 || std::memcmp(d.data(), "GIF89a", 6) != 0) return false;
+    w = d[6] | (d[7] << 8); h = d[8] | (d[9] << 8);
+    size_t p = 13;
+    if (d[10] & 0x80) { const int n = 2 << (d[10] & 7); pal.assign(d.begin() + 13, d.begin() + 13 + n * 3); p += size_t(n) * 3; }
+    std::vector<uint8_t> canvas(size_t(w) * h, 0);
+    int delay = 0;
+    loops = false;
+    while (p < d.size()) {
+        const uint8_t t = d[p++];
+        if (t == 0x3B) return true;
+        if (t == 0x21) {
+            const uint8_t label = d[p++];
+            if (label == 0xF9) delay = d[p + 2] | (d[p + 3] << 8);
+            if (label == 0xFF && d[p] == 11 && !std::memcmp(&d[p + 1], "NETSCAPE2.0", 11)) loops = true;
+            while (d[p]) p += d[p] + 1;
+            ++p;
+            continue;
+        }
+        if (t != 0x2C) return false;
+        const int x0 = d[p] | (d[p + 1] << 8), y0 = d[p + 2] | (d[p + 3] << 8);
+        const int rw = d[p + 4] | (d[p + 5] << 8), rh = d[p + 6] | (d[p + 7] << 8);
+        p += 9;
+        const int minBits = d[p++];
+        std::vector<uint8_t> bytes;
+        while (d[p]) { bytes.insert(bytes.end(), d.begin() + p + 1, d.begin() + p + 1 + d[p]); p += d[p] + 1; }
+        ++p;
+        // LZW decode (stb_image style)
+        const int clear = 1 << minBits;
+        std::vector<int> prefix(4096), suffix(4096), first(4096);
+        int codeSize = minBits + 1, mask = (1 << codeSize) - 1, avail = clear + 2, old = -1;
+        std::vector<uint8_t> out;
+        uint32_t buf = 0; int nb = 0; size_t bp = 0;
+        for (int c = 0; c < clear; ++c) { prefix[c] = -1; suffix[c] = c; first[c] = c; }
+        std::vector<uint8_t> stack;
+        while (true) {
+            while (nb < codeSize) { if (bp >= bytes.size()) return false; buf |= uint32_t(bytes[bp++]) << nb; nb += 8; }
+            const int code = int(buf & uint32_t(mask)); buf >>= codeSize; nb -= codeSize;
+            if (code == clear) { codeSize = minBits + 1; mask = (1 << codeSize) - 1; avail = clear + 2; old = -1; continue; }
+            if (code == clear + 1) break;
+            if (code > avail) return false;
+            if (old >= 0) {
+                if (avail >= 4096) return false;
+                prefix[avail] = old;
+                first[avail] = first[old];
+                suffix[avail] = code == avail ? first[old] : first[code];
+                ++avail;
+            } else if (code == avail) return false;
+            stack.clear();
+            for (int c = code; c >= 0; c = prefix[c]) stack.push_back(uint8_t(suffix[c]));
+            out.insert(out.end(), stack.rbegin(), stack.rend());
+            if ((avail & mask) == 0 && avail <= 0x0FFF) { ++codeSize; mask = (1 << codeSize) - 1; }
+            old = code;
+        }
+        if (int(out.size()) < rw * rh) return false;
+        for (int y = 0; y < rh; ++y)
+            for (int x = 0; x < rw; ++x) canvas[size_t(y0 + y) * w + x0 + x] = out[size_t(y) * rw + x];
+        frames.push_back(canvas);
+        delays.push_back(delay);
+    }
+    return false;
+}
+
+static void testGif() {
+    std::puts("GIF animado: paleta, LZW legível, só a área alterada, tempo e repetição");
+    const int W = 173, H = 97;  // odd sizes on purpose
+    std::vector<std::vector<uint8_t>> src(3, std::vector<uint8_t>(size_t(W) * H * 4, 255));
+    for (int f = 0; f < 3; ++f)
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                uint8_t* p = &src[f][(size_t(y) * W + x) * 4];
+                // a gradient (many colours, long LZW runs mixed with noise) + a moving square
+                p[0] = uint8_t(x * 255 / W); p[1] = uint8_t(y * 255 / H); p[2] = uint8_t((x * 7 + y * 13) & 255);
+                if (x >= 20 + f * 30 && x < 50 + f * 30 && y >= 30 && y < 60) { p[0] = 250; p[1] = 20; p[2] = 30; }
+            }
+    GifWriter gw;
+    for (auto& f : src) gw.addPaletteSample(f.data(), W, H);
+    gw.buildPalette();
+    CHECK(gw.palette().size() == 256 * 3);
+    const std::string path = "/tmp/drouin_test.gif";
+    CHECK(gw.begin(path, W, H, 0));
+    for (auto& f : src) CHECK(gw.addFrame(f.data(), 8));
+    CHECK(gw.end());
+    FILE* fp = std::fopen(path.c_str(), "rb");
+    std::vector<uint8_t> data;
+    if (fp) { int c; while ((c = std::fgetc(fp)) != EOF) data.push_back(uint8_t(c)); std::fclose(fp); }
+    int w = 0, h = 0; std::vector<uint8_t> pal; std::vector<std::vector<uint8_t>> frames; std::vector<int> delays; bool loops = false;
+    CHECK(readGif(data, w, h, pal, frames, delays, loops));
+    CHECK(w == W && h == H && frames.size() == 3 && loops);
+    CHECK(delays.size() == 3 && delays[0] == 8);
+    // Every decoded pixel equals the writer's own mapping of the source pixel.
+    int bad = 0;
+    for (size_t f = 0; f < frames.size() && f < 3; ++f)
+        for (size_t i = 0; i < size_t(W) * H; ++i) {
+            const uint8_t* p = &src[f][i * 4];
+            if (frames[f][i] != gw.indexOf(p[0], p[1], p[2])) ++bad;
+        }
+    CHECK(bad == 0);
+    // Colours stay close to the source (median cut).
+    if (frames.size() == 3) {
+        const size_t i = size_t(45) * W + 100;  // inside the moved square on frame 2
+        const uint8_t* c = &pal[frames[2][i] * 3];
+        CHECK(std::abs(c[0] - 250) < 20 && std::abs(c[1] - 20) < 20 && std::abs(c[2] - 30) < 20);
+    }
+    // Long file: many frames, large flat areas (table resets) still decode.
+    GifWriter big;
+    std::vector<uint8_t> noise(size_t(400) * 300 * 4);
+    uint32_t r = 1;
+    for (size_t i = 0; i < noise.size(); ++i) { r = r * 1103515245u + 12345u; noise[i] = uint8_t(r >> 16); }
+    big.addPaletteSample(noise.data(), 400, 300);
+    CHECK(big.begin("/tmp/drouin_noise.gif", 400, 300, -1));
+    CHECK(big.addFrame(noise.data(), 4));
+    CHECK(big.end());
+    fp = std::fopen("/tmp/drouin_noise.gif", "rb");
+    data.clear();
+    if (fp) { int c; while ((c = std::fgetc(fp)) != EOF) data.push_back(uint8_t(c)); std::fclose(fp); }
+    frames.clear(); delays.clear(); pal.clear();
+    CHECK(readGif(data, w, h, pal, frames, delays, loops));
+    CHECK(!loops && frames.size() == 1);
+    bad = 0;
+    for (size_t i = 0; frames.size() == 1 && i < size_t(400) * 300; ++i)
+        if (frames[0][i] != big.indexOf(noise[i * 4], noise[i * 4 + 1], noise[i * 4 + 2])) ++bad;
+    CHECK(bad == 0);
+}
+
 int main() {
     testPaintAndUndo();
     testOpacityCap();
@@ -1063,6 +1249,8 @@ int main() {
     testFill();
     testExport();
     testTaperAndFingerPressure();
+    testAnimation();
+    testGif();
     benchmark();
     std::printf("\n%d verificações, %d falhas\n", g_passed + g_failed, g_failed);
     return g_failed ? 1 : 0;

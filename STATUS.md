@@ -2,6 +2,19 @@
 
 Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
+## 0.8.0 — Animação
+
+- Modo animação no estilo "assistente de animação": cada camada ou grupo do topo da lista é um quadro (o de baixo é o primeiro); só o quadro atual aparece
+- Papel vegetal (onion skin): até 12 quadros antes/depois, opacidade que diminui com a distância, cores (anteriores vermelho, próximos verde) — feito na GPU, sem custo para o traço
+- Primeiro quadro como fundo e último como primeiro plano (sempre visíveis)
+- Linha do tempo acima da barra: tocar/pausar, miniaturas, adicionar quadro (entra logo depois do atual), rolagem automática para o quadro atual; tocar no quadro selecionado abre: duração (segurar por até 24 quadros), mover antes/depois, duplicar, excluir
+- Reprodução: 1–60 quadros/s, repetir, vai e volta ou uma vez; começar a desenhar para a reprodução e volta ao quadro escolhido
+- Configurações salvas dentro do arquivo .dpic (bloco META, compatível com versões antigas)
+- Exportar: GIF (codificador próprio: paleta única por mediana para não piscar, LZW, só a área que mudou em cada quadro, 480/720/1080 px), MP4 (H.264) e PNG de cada quadro num ZIP
+- Limite de camadas subiu para 300 (um quadro por camada); em telas grandes cada quadro cheio usa bastante memória
+- Motor: 461 verificações (novas: visibilidade por quadro, mover/selecionar quadros, META salvo, GIF lido de volta por um decodificador independente)
+- Correção: criação de grupo usava o contador de id de forma indefinida
+
 ## 0.7.0 — Painel de cores compacto e gravação do processo
 
 - Painel de cores refeito: curto (o desenho continua visível acima), com abas Disco, Clássico, Valores e Paletas; cores recentes e conta-gotas sempre no topo; lembra a última aba
