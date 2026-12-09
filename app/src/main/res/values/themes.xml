@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">Drouin Pic</string>
     <style name="Theme.DrouinPic" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#FF17181C</item>
+        <item name="android:windowBackground">#FF0E0F16</item>
         <item name="android:statusBarColor">#00000000</item>
         <item name="android:navigationBarColor">#00000000</item>
     </style>

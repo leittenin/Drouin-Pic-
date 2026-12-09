@@ -8,6 +8,7 @@
 #include "drouin/view.h"
 #include "drouin/gif.h"
 #include "drouin/shapefit.h"
+#include "drouin/abr.h"
 
 #include <chrono>
 #include <cstring>
@@ -1310,6 +1311,165 @@ static void testShapeFit() {
     CHECK(fitShape(sloppy, true).kind == ShapeFit::None);
 }
 
+static void testStampTip() {
+    std::puts("pincel carimbo: forma da imagem, giro, achatamento, redução suave");
+    // Tip: left half painted, right half empty (a "D" shape).
+    std::vector<uint8_t> g(64 * 64, 0);
+    for (int y = 0; y < 64; ++y) for (int x = 0; x < 32; ++x) g[size_t(y) * 64 + x] = 255;
+    auto tip = BrushTip::fromGray(g.data(), 64, 64);
+    CHECK(tip && tip->size == 64 && tip->levels.size() == 7);
+    NEAR(tip->sample(-0.5f, 0, 0), 1.0f, 0.01); NEAR(tip->sample(0.5f, 0, 0), 0.0f, 0.01);
+    CHECK(tip->sample(1.2f, 0, 0) == 0.0f);
+    CHECK(tip->levelFor(64) == 0 && tip->levelFor(16) == 2);
+    // Non-square images are centred in a square; big ones are reduced.
+    std::vector<uint8_t> wide(200 * 50, 255);
+    auto wt = BrushTip::fromGray(wide.data(), 200, 50, 128);
+    CHECK(wt && wt->size == 128);
+    NEAR(wt->sample(0, 0, 0), 1.0f, 0.02); NEAR(wt->sample(0, 0.8f, 0), 0.0f, 0.02);
+    // Painting with it: only the left side of the dab gets paint.
+    Document doc(200, 200);
+    BrushParams b = hardBlack(80); b.tip = tip;
+    dot(doc, b, 100, 100);
+    CHECK(doc.samplePixel(80, 100).r < 0.1f);
+    CHECK(doc.samplePixel(120, 100).r > 0.9f);
+    // Rotated 180°: the other side.
+    Document rot(200, 200);
+    b.angle = 180;
+    dot(rot, b, 100, 100);
+    CHECK(rot.samplePixel(80, 100).r > 0.9f && rot.samplePixel(120, 100).r < 0.1f);
+    // Squashed (roundness 0.3): nothing far above the centre.
+    Document flat(200, 200);
+    b.angle = 0; b.roundness = 0.3f;
+    dot(flat, b, 100, 100);
+    CHECK(flat.samplePixel(80, 100).r < 0.1f && flat.samplePixel(80, 80).r > 0.9f);
+    // A 512 px checker tip drawn at 8 px averages to grey instead of aliasing.
+    std::vector<uint8_t> ck(512 * 512);
+    for (int y = 0; y < 512; ++y) for (int x = 0; x < 512; ++x) ck[size_t(y) * 512 + x] = ((x / 4 + y / 4) & 1) ? 255 : 0;
+    auto ct = BrushTip::fromGray(ck.data(), 512, 512);
+    const int lv = ct->levelFor(8);
+    CHECK(lv >= 5);
+    NEAR(ct->sample(0.1f, 0.1f, lv), 0.5f, 0.1);
+}
+
+// --- tiny .abr builder for the reader test
+struct BW {
+    std::vector<uint8_t> d;
+    void u8(int v) { d.push_back(uint8_t(v)); }
+    void u16(int v) { u8(v >> 8); u8(v); }
+    void u32(uint32_t v) { u16(int(v >> 16)); u16(int(v & 0xFFFF)); }
+    void str(const char* s) { while (*s) u8(*s++); }
+    void f64(double v) { uint64_t b; std::memcpy(&b, &v, 8); u32(uint32_t(b >> 32)); u32(uint32_t(b)); }
+    void uni(const std::string& s) { u32(uint32_t(s.size() + 1)); for (char c : s) u16(uint8_t(c)); u16(0); }
+    void key(const char* k) { const size_t n = std::strlen(k); if (n == 4) { u32(0); str(k); } else { u32(uint32_t(n)); str(k); } }
+    void patch32(size_t at, uint32_t v) { d[at] = uint8_t(v >> 24); d[at + 1] = uint8_t(v >> 16); d[at + 2] = uint8_t(v >> 8); d[at + 3] = uint8_t(v); }
+};
+
+static void testAbr() {
+    std::puts("pincéis do Photoshop (.abr): v6 com nomes/espaçamento, RLE, 16 bits, v2");
+    // Two tips: 6x4 8-bit RLE (a ramp) and 3x3 16-bit raw.
+    BW w;
+    w.u16(6); w.u16(2);
+    w.str("8BIM"); w.str("samp");
+    const size_t sampSize = w.d.size(); w.u32(0);
+    const size_t sampStart = w.d.size();
+    auto sample = [&](const std::string& id, int width, int height, int depth, bool rle, const std::vector<uint8_t>& px) {
+        const size_t at = w.d.size(); w.u32(0);
+        const size_t start = w.d.size();
+        w.u8(int(id.size())); w.str(id.c_str());
+        while (w.d.size() < start + 301) w.u8(0);
+        w.u32(0); w.u32(0); w.u32(uint32_t(height)); w.u32(uint32_t(width));
+        w.u16(depth); w.u8(rle ? 1 : 0);
+        if (!rle) w.d.insert(w.d.end(), px.begin(), px.end());
+        else {
+            // each row as one literal run
+            std::vector<std::vector<uint8_t>> rows;
+            const int rb = width * depth / 8;
+            for (int y = 0; y < height; ++y) {
+                std::vector<uint8_t> r; r.push_back(uint8_t(rb - 1));
+                r.insert(r.end(), px.begin() + y * rb, px.begin() + (y + 1) * rb);
+                rows.push_back(r);
+            }
+            // a repeated run on the last row to exercise both kinds
+            rows.back() = {uint8_t(int8_t(-(rb - 1))), px[size_t((height - 1) * rb)]};
+            for (auto& r : rows) w.u16(int(r.size()));
+            for (auto& r : rows) w.d.insert(w.d.end(), r.begin(), r.end());
+        }
+        const uint32_t sz = uint32_t(w.d.size() - start);
+        w.patch32(at, sz);
+        while ((w.d.size() - start) % 4) w.u8(0);
+    };
+    std::vector<uint8_t> a(6 * 4);
+    for (int i = 0; i < 24; ++i) a[size_t(i)] = uint8_t(i * 10);
+    for (int x = 0; x < 6; ++x) a[size_t(18 + x)] = a[18];  // last row uniform (repeat run)
+    std::vector<uint8_t> b16;
+    for (int i = 0; i < 9; ++i) { b16.push_back(uint8_t(200 + i)); b16.push_back(0x7F); }
+    sample("aaaaaaaa-0000-0000-0000-000000000001", 6, 4, 8, true, a);
+    sample("bbbbbbbb-0000-0000-0000-000000000002", 3, 3, 16, false, b16);
+    w.patch32(sampSize, uint32_t(w.d.size() - sampStart));
+    // Descriptor: second tip first, named, with diameter/spacing/angle/roundness.
+    w.str("8BIM"); w.str("desc");
+    const size_t descSize = w.d.size(); w.u32(0);
+    const size_t descStart = w.d.size();
+    w.u32(16);
+    w.uni(""); w.key("null"); w.u32(1);
+    w.key("Brsh"); w.str("VlLs"); w.u32(2);
+    auto preset = [&](const std::string& name, const char* id, double dmtr, double spcn, double angl, double rndn, bool fancy) {
+        w.str("Objc"); w.uni(""); w.key("brushPreset"); w.u32(fancy ? 3 : 2);
+        w.key("Nm  "); w.str("TEXT"); w.uni(name);
+        if (fancy) { w.key("useTipDynamics"); w.str("bool"); w.u8(1); }
+        w.key("Brsh"); w.str("Objc"); w.uni(""); w.key("sampledBrush"); w.u32(fancy ? 7 : 5);
+        w.key("Dmtr"); w.str("UntF"); w.str("#Pxl"); w.f64(dmtr);
+        w.key("Angl"); w.str("UntF"); w.str("#Ang"); w.f64(angl);
+        w.key("Rndn"); w.str("UntF"); w.str("#Prc"); w.f64(rndn);
+        w.key("Spcn"); w.str("UntF"); w.str("#Prc"); w.f64(spcn);
+        w.key("sampledData"); w.str("TEXT"); w.uni(id);
+        if (fancy) { w.key("Intr"); w.str("bool"); w.u8(1); w.key("flipX"); w.str("enum"); w.key("Ordn"); w.key("Trgt"); }
+    };
+    preset("Nuvem PS", "bbbbbbbb-0000-0000-0000-000000000002", 42, 35, 30, 80, true);
+    preset("Rampa", "aaaaaaaa-0000-0000-0000-000000000001", 12, 10, 0, 100, false);
+    w.patch32(descSize, uint32_t(w.d.size() - descStart));
+    std::vector<AbrBrush> out;
+    std::string err;
+    CHECK(readAbr(w.d.data(), w.d.size(), out, &err));
+    CHECK(out.size() == 2);
+    if (out.size() == 2) {
+        CHECK(out[0].name == "Nuvem PS" && out[0].width == 3 && out[0].height == 3);
+        CHECK(out[0].gray.size() == 9 && out[0].gray[0] == 200 && out[0].gray[8] == 208);  // 16 -> 8 bit
+        NEAR(out[0].diameter, 42, 0.01); NEAR(out[0].spacing, 0.35, 0.001); NEAR(out[0].angle, 30, 0.01); NEAR(out[0].roundness, 0.8, 0.001);
+        CHECK(out[1].name == "Rampa" && out[1].width == 6 && out[1].height == 4);
+        bool same = out[1].gray.size() == 24;
+        for (size_t i = 0; same && i < 24; ++i) same = out[1].gray[i] == a[i];
+        CHECK(same);  // RLE literal and repeat runs decoded
+    }
+    // Without a descriptor the tips still come through.
+    std::vector<uint8_t> noDesc(w.d.begin(), w.d.begin() + long(descSize - 8));
+    CHECK(readAbr(noDesc.data(), noDesc.size(), out, &err) && out.size() == 2 && out[0].name.empty());
+    // Version 2 (Photoshop 7): one named sampled brush.
+    BW v;
+    v.u16(2); v.u16(1);
+    v.u16(2);
+    const size_t at = v.d.size(); v.u32(0);
+    const size_t st = v.d.size();
+    v.u32(0); v.u16(25);
+    v.u32(4); v.u16('G'); v.u16('i'); v.u16('z'); v.u16(0);
+    v.u8(1);
+    for (int i = 0; i < 4; ++i) v.u16(0);
+    v.u32(0); v.u32(0); v.u32(2); v.u32(2);
+    v.u16(8); v.u8(0);
+    v.u8(1); v.u8(2); v.u8(3); v.u8(4);
+    v.patch32(at, uint32_t(v.d.size() - st));
+    CHECK(readAbr(v.d.data(), v.d.size(), out, &err) && out.size() == 1);
+    if (out.size() == 1) { CHECK(out[0].name == "Giz" && out[0].gray.size() == 4 && out[0].gray[3] == 4); NEAR(out[0].spacing, 0.25, 0.001); }
+    // Garbage is refused, never crashes.
+    std::vector<uint8_t> junk(5000);
+    uint32_t r = 3;
+    for (auto& c : junk) { r = r * 1664525u + 1013904223u; c = uint8_t(r >> 24); }
+    junk[0] = 0; junk[1] = 6;
+    readAbr(junk.data(), junk.size(), out, &err);
+    for (size_t cut = 0; cut < w.d.size(); cut += 7) readAbr(w.d.data(), cut, out, &err);  // truncated files
+    CHECK(!readAbr(junk.data() + 2, 10, out, &err));
+}
+
 int main() {
     testPaintAndUndo();
     testOpacityCap();
@@ -1344,6 +1504,8 @@ int main() {
     testAnimation();
     testGif();
     testShapeFit();
+    testStampTip();
+    testAbr();
     benchmark();
     std::printf("\n%d verificações, %d falhas\n", g_passed + g_failed, g_failed);
     return g_failed ? 1 : 0;

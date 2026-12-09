@@ -96,6 +96,7 @@ data class BrushSettings(
     val taperEnd: Float = 0f,         // exit taper length, canvas px
     val taperMin: Float = 0.1f,       // tip size, fraction of full size
     val fingerPressure: Float = 0.6f, // finger: simulated pressure from speed (0 = off)
+    val tipId: String = "",           // stamp shape stored by BrushTips ("" = round brush)
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("size", size.toDouble()); put("opacity", opacity.toDouble()); put("flow", flow.toDouble())
@@ -113,6 +114,7 @@ data class BrushSettings(
         put("colorJitterPerStroke", colorJitterPerStroke)
         put("taperStart", taperStart.toDouble()); put("taperEnd", taperEnd.toDouble())
         put("taperMin", taperMin.toDouble()); put("fingerPressure", fingerPressure.toDouble())
+        if (tipId.isNotEmpty()) put("tipId", tipId)
     }
 
     companion object {
@@ -137,6 +139,7 @@ data class BrushSettings(
                 colorJitterPerStroke = o.optBoolean("colorJitterPerStroke", d.colorJitterPerStroke),
                 taperStart = f("taperStart", d.taperStart), taperEnd = f("taperEnd", d.taperEnd),
                 taperMin = f("taperMin", d.taperMin), fingerPressure = f("fingerPressure", d.fingerPressure),
+                tipId = o.optString("tipId", ""),
             )
         }
     }

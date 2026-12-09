@@ -208,7 +208,7 @@ uint8_t* Document::strokeTile(TileKey k, const uint8_t** original, uint16_t** co
 
 void Document::applyDab(const Dab& d) {
     DabShape sh;
-    if (!sh.init(d, width_, height_)) return;
+    if (!sh.init(d, width_, height_, stroke_->brush.tip.get())) return;
     StrokeState& st = *stroke_;
     const BrushParams& b = st.brush;
     const FalloffLut& lut = st.lut;
@@ -252,7 +252,7 @@ void Document::applyDab(const Dab& d) {
                 const int ly = gy - oy;
                 const float* bayerRow = &kBayer[(gy & 3) * 4];
                 for (int gx = a; gx < bb; ++gx) {
-                    float m = lut.at(sh.t2((gx + 0.5f) - sh.cx, dy)) * sh.flow;
+                    float m = sh.mask(lut, (gx + 0.5f) - sh.cx, dy) * sh.flow;
                     if (m <= 0) continue;
                     const int lx = gx - ox;
                     const int i = ly * kTileSize + lx;
@@ -323,7 +323,7 @@ void Document::applyDab(const Dab& d) {
 // (no per-stroke opacity cap: wet paint builds up and drags like the real thing).
 void Document::applyWetDab(const Dab& d) {
     DabShape sh;
-    if (!sh.init(d, width_, height_)) return;
+    if (!sh.init(d, width_, height_, stroke_->brush.tip.get())) return;
     StrokeState& st = *stroke_;
     const BrushParams& b = st.brush;
     Layer* layer = layerById(st.layerId);
@@ -336,7 +336,7 @@ void Document::applyWetDab(const Dab& d) {
     const int step = std::max(1, int(sh.R / 5));
     for (int gy = sh.y0; gy < sh.y1; gy += step) {
         for (int gx = sh.x0; gx < sh.x1; gx += step) {
-            const float m = st.lut.at(sh.t2((gx + 0.5f) - sh.cx, (gy + 0.5f) - sh.cy));
+            const float m = sh.mask(st.lut, (gx + 0.5f) - sh.cx, (gy + 0.5f) - sh.cy);
             if (m <= 0) continue;
             TilePtr t = layer->tile({gx / kTileSize, gy / kTileSize});
             if (t) {
@@ -393,7 +393,7 @@ void Document::applyWetDab(const Dab& d) {
                 a1 = std::min(a1, ox + kTileSize);
                 const float* bayerRow = &kBayer[(gy & 3) * 4];
                 for (int gx = a0; gx < a1; ++gx) {
-                    float m = st.lut.at(sh.t2((gx + 0.5f) - sh.cx, dy)) * strength;
+                    float m = sh.mask(st.lut, (gx + 0.5f) - sh.cx, dy) * strength;
                     if (m <= 0) continue;
                     if (grain) {
                         const int gxx = int(gx * invGrainScale) & (kTileSize - 1);
@@ -437,7 +437,7 @@ void Document::applyWetDab(const Dab& d) {
 // It only has to look right for a frame or two before real input replaces it.
 void Document::applyOverlayDab(const Dab& d) {
     DabShape sh;
-    if (!sh.init(d, width_, height_)) return;
+    if (!sh.init(d, width_, height_, stroke_->brush.tip.get())) return;
     const BrushParams& b = stroke_->brush;
     const float cr = clamp01(b.color.r), cg = clamp01(b.color.g), cb = clamp01(b.color.b);
     for (int ty = sh.y0 / kTileSize; ty <= (sh.y1 - 1) / kTileSize; ++ty) {
@@ -460,7 +460,7 @@ void Document::applyOverlayDab(const Dab& d) {
                 a = std::max(a, ox);
                 bb = std::min(bb, ox + kTileSize);
                 for (int gx = a; gx < bb; ++gx) {
-                    float m = stroke_->lut.at(sh.t2((gx + 0.5f) - sh.cx, dy)) * sh.flow * sh.cap;
+                    float m = sh.mask(stroke_->lut, (gx + 0.5f) - sh.cx, dy) * sh.flow * sh.cap;
                     if (sel_.active) m *= sel_.value(gx, gy) * (1.0f / 255.0f);
                     if (m <= 0) continue;
                     uint8_t* p = dst + ((gy - oy) * kTileSize + (gx - ox)) * 4;

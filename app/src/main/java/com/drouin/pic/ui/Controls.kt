@@ -69,8 +69,10 @@ fun PillSlider(
                 drawRoundRect(Color.White, Offset(x - 2.dp.toPx(), 6.dp.toPx()), Size(4.dp.toPx(), size.height - 12.dp.toPx()),
                     CornerRadius(2.dp.toPx()))
             } else {
-                drawRect(Dp.AccentSoft, size = Size(v * size.width, size.height))
-                drawRect(Dp.Accent, Offset(v * size.width - 2.dp.toPx(), 0f), Size(2.dp.toPx(), size.height))
+                // The filled part glows with the aurora gradient; a bright thumb line marks the value.
+                drawRect(Dp.AccentGradientH, size = Size(v * size.width, size.height), alpha = 0.38f)
+                drawRoundRect(Color.White, Offset(v * size.width - 1.5.dp.toPx(), 7.dp.toPx()), Size(3.dp.toPx(), size.height - 14.dp.toPx()),
+                    CornerRadius(1.5.dp.toPx()))
             }
         }
         val textColor = if (track != null) Color.White else Dp.Text
@@ -81,7 +83,7 @@ fun PillSlider(
     }
 }
 
-/** Round toolbar button. Active = accent ring; disabled = dimmed and inert. */
+/** Round toolbar button. Active = aurora-filled circle (animated); disabled = dimmed and inert. */
 @Composable
 fun ToolButton(
     glyph: Glyph,
@@ -90,19 +92,25 @@ fun ToolButton(
     enabled: Boolean = true,
 ) {
     val click by rememberUpdatedState(onClick)
+    val on by androidx.compose.animation.core.animateFloatAsState(if (active) 1f else 0f, Dp.panelSpring, label = "tool")
     val tint = when {
         !enabled -> Dp.TextDisabled
-        active -> Dp.Accent
+        active -> Dp.OnAccent
         else -> Dp.Text
     }
     Box(
         Modifier
-            .size(42.dp)
-            .pressable(enabled) { click() }
-            .clip(CircleShape)
-            .background(if (active) Dp.AccentSoft else Color.Transparent),
+            .size(44.dp)
+            .pressable(enabled) { click() },
         contentAlignment = Alignment.Center,
     ) {
+        if (on > 0.01f) {
+            Canvas(Modifier.size(44.dp)) {
+                val r = size.minDimension / 2f * (0.6f + 0.4f * on)
+                drawCircle(Dp.AccentGlow, radius = size.minDimension * 0.75f * on, alpha = on)
+                drawCircle(Dp.AccentGradient, radius = r, alpha = on)
+            }
+        }
         GlyphIcon(glyph, tint)
     }
 }
@@ -110,17 +118,20 @@ fun ToolButton(
 @Composable
 fun ColorButton(color: Color, active: Boolean, onClick: () -> Unit) {
     val click by rememberUpdatedState(onClick)
+    val on by androidx.compose.animation.core.animateFloatAsState(if (active) 1f else 0f, Dp.panelSpring, label = "color")
     Box(
-        Modifier.size(42.dp).pressable { click() }.clip(CircleShape),
+        Modifier.size(44.dp).pressable { click() },
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            Modifier
-                .size(26.dp)
-                .clip(CircleShape)
-                .background(color)
-                .border(2.dp, if (active) Dp.Accent else Dp.Hairline, CircleShape),
-        )
+        Canvas(Modifier.size(44.dp)) {
+            val c = Offset(size.width / 2, size.height / 2)
+            // Current colour with a soft halo of itself; an aurora ring when its panel is open.
+            drawCircle(color.copy(alpha = 0.28f), radius = 18.dp.toPx(), center = c)
+            drawCircle(color, radius = 13.dp.toPx(), center = c)
+            drawCircle(Color.White.copy(alpha = 0.35f), radius = 13.dp.toPx(), center = c, style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
+            if (on > 0.01f) drawCircle(Dp.AccentGradient, radius = 17.5.dp.toPx(), center = c, alpha = on,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(2.5.dp.toPx()))
+        }
     }
 }
 
@@ -137,7 +148,8 @@ fun Logo(modifier: Modifier = Modifier) {
         Canvas(Modifier.size(84.dp)) {
             val u = size.minDimension / 108f
             fun p(x: Float, y: Float) = Offset(x * u, y * u)
-            drawRoundRect(Color(0xFF1F2025), size = size, cornerRadius = CornerRadius(26f * u))
+            drawRoundRect(Color(0xFF1A1B29), size = size, cornerRadius = CornerRadius(26f * u))
+            drawRoundRect(Dp.GlassEdge, size = size, cornerRadius = CornerRadius(26f * u), style = androidx.compose.ui.graphics.drawscope.Stroke(1.5f * u))
             val d = androidx.compose.ui.graphics.Path().apply {
                 moveTo(44f * u, 37f * u); lineTo(44f * u, 71f * u)
                 moveTo(44f * u, 37f * u); lineTo(56f * u, 37f * u)
@@ -147,12 +159,12 @@ fun Logo(modifier: Modifier = Modifier) {
             }
             drawPath(d, Dp.Text, style = androidx.compose.ui.graphics.drawscope.Stroke(
                 width = 7.5f * u, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
-            drawCircle(Dp.Accent, 5f * u, p(35f, 32f))
+            drawCircle(Dp.AccentGradient, 5.5f * u, p(35f, 32f))
         }
         androidx.compose.foundation.layout.Spacer(Modifier.size(14.dp))
         Row(verticalAlignment = Alignment.Bottom) {
             BasicText("Drouin", style = Dp.display)
-            BasicText(" Pic", style = Dp.display.copy(color = Dp.Accent))
+            BasicText(" Pic", style = Dp.display.copy(brush = Dp.AccentGradientH))
         }
     }
 }
@@ -185,9 +197,10 @@ fun ToggleRow(label: String, checked: Boolean, onToggle: (Boolean) -> Unit) {
         BasicText(label, style = Dp.label, modifier = Modifier.weight(1f))
         // Switch: the knob slides with a spring, the track warms up to the accent.
         val knob by androidx.compose.animation.core.animateDpAsState(if (checked) 16.dp else 0.dp, label = "knob")
-        val track by androidx.compose.animation.animateColorAsState(if (checked) Dp.Accent else Dp.Track, label = "track")
+        val glow by androidx.compose.animation.core.animateFloatAsState(if (checked) 1f else 0f, label = "track")
         Box(
-            Modifier.size(40.dp, 24.dp).clip(RoundedCornerShape(12.dp)).background(track),
+            Modifier.size(40.dp, 24.dp).clip(RoundedCornerShape(12.dp)).background(Dp.Track)
+                .background(Dp.AccentGradientH, alpha = glow),
             contentAlignment = Alignment.CenterStart,
         ) {
             Box(Modifier.padding(start = 3.dp + knob).size(18.dp).clip(CircleShape).background(Color.White))

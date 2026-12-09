@@ -2,6 +2,17 @@
 
 Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
+## 0.10.0 — Visual "Aurora" e pincéis de fora (Photoshop, Procreate, imagens)
+
+- Nova identidade visual "Aurora": fundo azul-noite, painéis de vidro com borda de luz, destaque em degradê coral → rosa → violeta (ferramenta ativa, botões principais, chips, interruptores, controles deslizantes), ícone e logo atualizados
+- Mais movimento: botão de ferramenta ativa cresce com brilho, seletor de abas desliza, troca de painéis com transição, galeria com cartões que entram um a um e cartão "Nova tela" em destaque
+- Pincéis carimbo no motor: qualquer imagem em tons de cinza vira a forma da ponta (gira, achata, muda de tamanho com a pressão, suavizada ao diminuir — pirâmide de mipmaps)
+- Importar pincéis: Photoshop .abr (v1, v2 e CS em diante: imagens com RLE e 16 bits, nomes, diâmetro, espaçamento, ângulo e redondeza do descritor; pincéis redondos calculados), Procreate .brush/.brushset (forma Shape.png), imagens PNG/JPEG/WebP (vira carimbo) e .dpbrush. Vão para a categoria "Importados"
+- Editor do pincel: "Forma da ponta" — usar imagem como carimbo ou voltar à redonda
+- .dpbrush exportado leva a imagem do carimbo dentro (funciona em outro aparelho); formas guardadas como arquivos à parte (a lista de pincéis continua leve) e apagadas quando nenhum pincel usa mais
+- Limites: do Photoshop vêm a forma e os ajustes básicos; dinâmicas avançadas (dispersão, textura, dupla ponta, cor) não são lidas. Do Procreate vem só a forma (o arquivo de ajustes é um formato fechado da Apple)
+- Motor: 521 verificações (carimbo: forma, giro, achatamento, mipmap; ABR: v6 com descritor, RLE, 16 bits, sem descritor, v2, lixo e arquivos cortados sem travar; também sob AddressSanitizer)
+
 ## 0.9.0 — Correção de formas
 
 - Desenhe um círculo, elipse ou linha e segure o dedo/caneta parado no fim (meio segundo): o traço vira a forma perfeita, com o mesmo pincel, cor e direção, começando onde o traço começou

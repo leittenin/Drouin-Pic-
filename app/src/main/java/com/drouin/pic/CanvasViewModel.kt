@@ -10,6 +10,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.drouin.pic.engine.BlendMode
+import com.drouin.pic.engine.BrushImport
+import com.drouin.pic.engine.BrushTips
 import com.drouin.pic.engine.NativeEngine
 import com.drouin.pic.engine.BrushLibrary
 import com.drouin.pic.engine.BrushPreset
@@ -93,7 +95,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     val message: StateFlow<String?> = _message
 
     // ---- tools & brushes
-    val library = BrushLibrary(File(app.filesDir, "brushes.json"))
+    val library = BrushLibrary(File(app.filesDir, "brushes.json")).also { BrushTips.init(File(app.filesDir, "brush_tips")) }
     val tool = MutableStateFlow(Tool.Brush)
     val brush = MutableStateFlow(library.find("nanquim")!!.settings)
     val brushPresetId = MutableStateFlow("nanquim")
@@ -472,6 +474,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteCustomBrush(id: String) {
         library.deleteCustom(id)
+        viewModelScope.launch(Dispatchers.IO) { BrushTips.prune(library.usedTips() + brush.value.tipId + eraser.value.tipId) }
         if (brushPresetId.value == id) applyPreset(library.builtIn.first { it.id == "nanquim" })
         _libraryVersion.value++
         renderLibraryPreviews()
@@ -633,28 +636,60 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
-                    val json = org.json.JSONObject().put("format", "drouin-brush").put("version", 1).put("name", name).put("settings", settings.toJson())
-                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { it.write(json.toString(2).toByteArray()) } ?: error("x")
+                    val json = BrushImport.export(name, settings)
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) } ?: error("x")
                 }.isSuccess
             }
             if (ok) showToast("Pincel exportado") else showMessage("Não foi possível exportar o pincel.")
         }
     }
 
+    /** Photoshop (.abr), Procreate (.brush/.brushset), Drouin Pic (.dpbrush) or an image as a stamp. */
     fun importBrush(uri: Uri) {
         viewModelScope.launch {
+            _busy.value = "Lendo pincéis…"
+            val app = getApplication<Application>()
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val text = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() } ?: error("não foi possível ler")
-                    val o = org.json.JSONObject(text)
-                    if (o.optString("format") != "drouin-brush") error("não é um pincel do Drouin Pic")
-                    library.addCustom(o.optString("name", "Pincel importado").take(40), BrushSettings.fromJson(o.getJSONObject("settings")))
+                    val name = runCatching {
+                        app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) { if (!c.isNull(1) && c.getLong(1) > 300L * 1024 * 1024) error("arquivo grande demais"); c.getString(0) } else null
+                        }
+                    }.getOrNull() ?: "Pincel"
+                    val bytes = app.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("não foi possível ler")
+                    val r = BrushImport.import(bytes, name)
+                    val added = library.addCustomAll(r.brushes, BrushLibrary.CAT_IMPORTED)
+                    added to r.kind
                 }
             }
-            result.onSuccess { applyPreset(it); _libraryVersion.value++; renderLibraryPreviews(); showToast("Pincel importado: ${it.name}") }
-                .onFailure { showMessage("Não foi possível importar o pincel: ${it.message}") }
+            _busy.value = null
+            result.onSuccess { (added, kind) ->
+                added.firstOrNull()?.let { applyPreset(it) }
+                _libraryVersion.value++
+                renderLibraryPreviews()
+                showToast(if (added.size == 1) "Pincel importado: ${added[0].name}" else "${added.size} pincéis importados ($kind)")
+            }.onFailure { showMessage("Não foi possível importar: ${it.message}") }
         }
     }
+
+    /** Uses an image as the stamp shape of the current brush (dark or opaque = paint). */
+    fun setTipFromImage(uri: Uri) {
+        viewModelScope.launch {
+            val id = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = getApplication<Application>().contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                    val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: error("imagem")
+                    val g = BrushImport.grayOf(bmp, darkIsPaint = true)
+                    BrushTips.save(g, bmp.width, bmp.height).also { bmp.recycle() }
+                }.getOrNull()
+            }
+            if (id == null) { showMessage("Não foi possível usar essa imagem."); return@launch }
+            updateCurrent { it.copy(tipId = id, hardness = 1f, tiltRoundness = 0f) }
+            showToast("Forma do pincel trocada")
+        }
+    }
+
+    fun clearTip() = updateCurrent { it.copy(tipId = "") }
 
     // ------------------------------------------------------------------ colour
 

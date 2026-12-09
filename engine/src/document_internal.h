@@ -46,12 +46,16 @@ struct DabShape {
     bool round;
     int x0, y0, x1, y1;  // canvas pixel bbox, clipped, exclusive max
     float flow, cap;
+    const BrushTip* tip = nullptr;
+    int tipLevel = 0;
 
-    bool init(const Dab& d, int width, int height) {
+    bool init(const Dab& d, int width, int height, const BrushTip* t = nullptr) {
         R = d.radius + 0.5f;                         // half a pixel of anti-aliasing
         float roundness = std::clamp(d.roundness, 0.05f, 1.0f);
         roundness = std::max(roundness, std::min(1.0f, 0.7f / R));  // keep >= ~1.4px wide
-        round = roundness > 0.999f;
+        tip = (t && t->size > 0) ? t : nullptr;
+        round = roundness > 0.999f && !tip;          // a stamp needs its full square
+        if (tip) tipLevel = tip->levelFor(2.0f * R * roundness);
         cs = std::cos(d.angle);
         sn = std::sin(d.angle);
         invRound = 1.0f / roundness;
@@ -59,8 +63,10 @@ struct DabShape {
         cx = d.x;
         cy = d.y;
         const float r2 = R * roundness;
-        const float hx = round ? R : std::sqrt(R * cs * R * cs + r2 * sn * r2 * sn);
-        const float hy = round ? R : std::sqrt(R * sn * R * sn + r2 * cs * r2 * cs);
+        // A stamp fills its whole (rotated) square, not just the inscribed ellipse.
+        const float k = tip ? 1.4143f : 1.0f;
+        const float hx = round ? R : k * std::sqrt(R * cs * R * cs + r2 * sn * r2 * sn);
+        const float hy = round ? R : k * std::sqrt(R * sn * R * sn + r2 * cs * r2 * cs);
         x0 = std::max(0, int(std::floor(cx - hx)));
         y0 = std::max(0, int(std::floor(cy - hy)));
         x1 = std::min(width, int(std::ceil(cx + hx)) + 1);
@@ -75,6 +81,15 @@ struct DabShape {
         const float u = dx * cs + dy * sn;
         const float v = (-dx * sn + dy * cs) * invRound;
         return (u * u + v * v) * invR2;
+    }
+
+    // Dab coverage at an offset from the centre: the falloff of a round tip, or the stamp.
+    template <class Lut>
+    float mask(const Lut& lut, float dx, float dy) const {
+        if (!tip) return lut.at(t2(dx, dy));
+        const float u = (dx * cs + dy * sn) / R;
+        const float v = (-dx * sn + dy * cs) * invRound / R;
+        return tip->sample(u, v, tipLevel);
     }
 
     // Position across the tip (-1..1), perpendicular to its angle: for bristles.

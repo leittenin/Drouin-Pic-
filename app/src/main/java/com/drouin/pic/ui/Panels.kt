@@ -44,6 +44,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -73,17 +75,20 @@ import kotlin.math.roundToInt
 @Composable
 fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
     val select by rememberUpdatedState(onSelect)
-    Row(
-        modifier.clip(RoundedCornerShape(12.dp)).background(Dp.Track).padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        options.forEachIndexed { i, label ->
-            Box(
-                Modifier.weight(1f).height(34.dp).pressable(pressedScale = 0.95f) { select(i) }
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(if (i == selected) Dp.SurfaceRaised else Color.Transparent),
-                contentAlignment = Alignment.Center,
-            ) { BasicText(label, style = Dp.small.copy(color = if (i == selected) Dp.Text else Dp.TextMuted)) }
+    // A raised pill slides under the chosen option.
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier.clip(RoundedCornerShape(12.dp)).background(Dp.Track).padding(3.dp)) {
+        val n = options.size.coerceAtLeast(1)
+        val w = (maxWidth - 3.dp * (n - 1)) / n
+        val x by androidx.compose.animation.core.animateDpAsState((w + 3.dp) * selected.coerceIn(0, n - 1), Dp.dpSpring, label = "seg")
+        Box(Modifier.offset(x = x).width(w).height(34.dp).clip(RoundedCornerShape(9.dp)).background(Dp.SurfaceRaised)
+            .border(1.dp, Dp.GlassEdge, RoundedCornerShape(9.dp)))
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            options.forEachIndexed { i, label ->
+                Box(
+                    Modifier.weight(1f).height(34.dp).pressable(pressedScale = 0.95f) { select(i) },
+                    contentAlignment = Alignment.Center,
+                ) { BasicText(label, style = Dp.small.copy(color = if (i == selected) Dp.Text else Dp.TextMuted), maxLines = 1) }
+            }
         }
     }
 }
@@ -162,7 +167,10 @@ fun BrushPanel(vm: CanvasViewModel) {
             }
             val list = vm.library.all.filter { it.category == cat }
             Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (list.isEmpty()) BasicText("Ajuste um pincel e toque em \"Salvar como novo\" para ele aparecer aqui.", style = Dp.small, modifier = Modifier.padding(8.dp))
+                if (list.isEmpty()) BasicText(
+                    if (cat == BrushLibrary.CAT_IMPORTED) "Toque em \"Importar pincel\": aceita pincéis do Photoshop (.abr), do Procreate (.brush, .brushset), do Drouin Pic (.dpbrush) e imagens (vira a forma do pincel)."
+                    else "Ajuste um pincel e toque em \"Salvar como novo\" para ele aparecer aqui.",
+                    style = Dp.small, modifier = Modifier.padding(8.dp))
                 list.chunked(2).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { p ->
@@ -189,7 +197,8 @@ fun BrushPanel(vm: CanvasViewModel) {
             ) {
                 live?.let { Image(it, "Prévia do pincel", Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
             }
-            BrushSettingsEditor(s, isEraser) { f -> vm.updateCurrent(f) }
+            val tipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.setTipFromImage(uri) }
+            BrushSettingsEditor(s, isEraser, onPickTip = { tipPicker.launch(arrayOf("image/*")) }, onClearTip = { vm.clearTip() }) { f -> vm.updateCurrent(f) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SmallButton("Salvar como novo", Modifier.weight(1f)) { vm.saveCurrentAsNewBrush() }
                 if (preset?.custom == true) SmallButton("Atualizar", Modifier.weight(1f)) { vm.updateCustomBrush() }
@@ -224,6 +233,7 @@ private fun BrushCard(
 }
 
 private fun categoryGlyph(c: String) = when (c) {
+    BrushLibrary.CAT_IMPORTED -> Glyph.Export
     BrushLibrary.CAT_SKETCH -> Glyph.CatSketch
     BrushLibrary.CAT_INK -> Glyph.CatInk
     BrushLibrary.CAT_PAINT -> Glyph.CatPaint
@@ -236,22 +246,48 @@ private fun categoryGlyph(c: String) = when (c) {
 private fun CategoryChip(text: String, selected: Boolean, onClick: () -> Unit) {
     Row(
         Modifier.pressable(pressedScale = 0.93f, onClick = onClick).clip(RoundedCornerShape(12.dp))
-            .background(if (selected) Dp.AccentSoft else Dp.Track)
+            .then(if (selected) Modifier.background(Dp.AccentGradientH) else Modifier.background(Dp.Track))
             .padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        GlyphIcon(categoryGlyph(text), if (selected) Dp.Accent else Dp.TextMuted, Modifier.size(18.dp))
+        GlyphIcon(categoryGlyph(text), if (selected) Dp.OnAccent else Dp.TextMuted, Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
-        BasicText(text, style = Dp.small.copy(color = if (selected) Dp.Accent else Dp.Text))
+        BasicText(text, style = Dp.small.copy(color = if (selected) Dp.OnAccent else Dp.Text))
     }
 }
 
 @Composable
-fun BrushSettingsEditor(s: BrushSettings, isEraser: Boolean, onChange: ((BrushSettings) -> BrushSettings) -> Unit) {
+fun BrushSettingsEditor(
+    s: BrushSettings, isEraser: Boolean,
+    onPickTip: () -> Unit = {}, onClearTip: () -> Unit = {},
+    onChange: ((BrushSettings) -> BrushSettings) -> Unit,
+) {
     Column(
         Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        // Shape of the tip: round (with hardness) or a stamp image.
+        val tipImage = remember(s.tipId) {
+            com.drouin.pic.engine.BrushTips.load(s.tipId)?.let { (w, h, g) ->
+                val px = IntArray(w * h) { i -> ((g[i].toInt() and 255) shl 24) or 0xEFEDE8 }
+                android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(Dp.R.md)).background(Dp.Track).padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(Dp.SurfaceSunken), contentAlignment = Alignment.Center) {
+                if (tipImage != null) Image(tipImage, null, Modifier.fillMaxSize().padding(4.dp), contentScale = ContentScale.Fit)
+                else Box(Modifier.size(22.dp).clip(CircleShape).background(Dp.Text))
+            }
+            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                BasicText("Forma da ponta", style = Dp.label)
+                BasicText(if (tipImage != null) "Carimbo (imagem)" else "Redonda", style = Dp.small)
+            }
+            SmallButton(if (tipImage != null) "Trocar" else "Imagem…", Modifier.width(84.dp)) { onPickTip() }
+            if (tipImage != null) { Spacer(Modifier.width(6.dp)); SmallButton("Redonda", Modifier.width(84.dp)) { onClearTip() } }
+        }
         PillSlider("Tamanho", sizeToSlider(s.size), "${s.size.roundToInt()} px", { v -> onChange { it.copy(size = sliderToSize(v)) } })
         PillSlider("Opacidade", s.opacity, pct(s.opacity), { v -> onChange { it.copy(opacity = v.coerceAtLeast(0.01f)) } })
         PillSlider("Fluxo", s.flow, pct(s.flow), { v -> onChange { it.copy(flow = v.coerceAtLeast(0.01f)) } })
@@ -321,7 +357,7 @@ fun SmallButton(label: String, modifier: Modifier = Modifier, enabled: Boolean =
     val click by rememberUpdatedState(onClick)
     Box(
         modifier.height(40.dp).pressable(enabled, pressedScale = 0.95f) { click() }.clip(RoundedCornerShape(12.dp))
-            .background(if (accent && enabled) Dp.Accent else Dp.Track),
+            .then(if (accent && enabled) Modifier.background(Dp.AccentGradientH) else Modifier.background(Dp.Track)),
         contentAlignment = Alignment.Center,
     ) {
         BasicText(label, style = Dp.label.copy(color = when { !enabled -> Dp.TextDisabled; accent -> Color.White; else -> Dp.Text }))
@@ -333,9 +369,9 @@ fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
     val click by rememberUpdatedState(onClick)
     Box(
         Modifier.pressable(pressedScale = 0.93f) { click() }.clip(RoundedCornerShape(10.dp))
-            .background(if (selected) Dp.AccentSoft else Dp.Track)
+            .then(if (selected) Modifier.background(Dp.AccentGradientH) else Modifier.background(Dp.Track))
             .padding(horizontal = 12.dp, vertical = 7.dp),
-    ) { BasicText(text, style = Dp.small.copy(color = if (selected) Dp.Accent else Dp.Text)) }
+    ) { BasicText(text, style = Dp.small.copy(color = if (selected) Dp.OnAccent else Dp.Text)) }
 }
 
 // ---------------------------------------------------------------------------- colour

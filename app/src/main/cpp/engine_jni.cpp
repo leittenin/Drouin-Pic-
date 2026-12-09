@@ -14,6 +14,7 @@
 #include <android/log.h>
 
 #include <cmath>
+#include <cstring>
 #include <ctime>
 #include <memory>
 #include <mutex>
@@ -27,6 +28,7 @@
 #include "drouin/view.h"
 #include "drouin/gif.h"
 #include "drouin/shapefit.h"
+#include "drouin/abr.h"
 #include "gl_renderer.h"
 
 #define LOG_TAG "DrouinEngine"
@@ -813,7 +815,7 @@ Java_com_drouin_pic_engine_NativeEngine_nativeLiquifyDab(JNIEnv*, jobject, jlong
 // Returns straight ARGB pixels (w*h). Needs no document: safe from any thread.
 JNIEXPORT jintArray JNICALL
 Java_com_drouin_pic_engine_NativeEngine_nativeBrushPreview(JNIEnv* env, jobject, jfloatArray params, jint w, jint h,
-                                                            jint inkArgb, jint underArgb) {
+                                                            jint inkArgb, jint underArgb, jlong tip) {
     float p[28] = {0};
     p[26] = 0.1f;
     const jsize n = std::min<jsize>(28, env->GetArrayLength(params));
@@ -826,6 +828,7 @@ Java_com_drouin_pic_engine_NativeEngine_nativeBrushPreview(JNIEnv* env, jobject,
     b.angleJitter = p[17]; b.dabsPerStep = int(p[18]); b.wetMix = p[19]; b.paintLoad = p[20];
     b.smudge = p[21] > 0.5f; b.bristles = p[22]; b.angleFollowsStroke = p[23] > 0.5f;
     b.taperStart = p[24]; b.taperEnd = p[25]; b.taperMin = p[26]; b.fingerPressure = p[27];
+    if (tip) b.tip = *reinterpret_cast<std::shared_ptr<const BrushTip>*>(tip);
     auto col = [](jint argb) {
         const uint32_t v = uint32_t(argb);
         return Color{((v >> 16) & 255) / 255.0f, ((v >> 8) & 255) / 255.0f, (v & 255) / 255.0f, 1};
@@ -1189,6 +1192,60 @@ Java_com_drouin_pic_engine_NativeEngine_nativeGifEnd(JNIEnv*, jobject, jlong g) 
     const bool ok = gw->end();
     delete gw;
     return ok;
+}
+
+// ---------------------------------------------------------------- stamp tips
+
+// A tip lives in a heap-held shared_ptr; the handle is passed around until released.
+JNIEXPORT jlong JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeTipCreate(JNIEnv* env, jobject, jbyteArray gray, jint w, jint hh) {
+    if (!gray || w <= 0 || hh <= 0 || env->GetArrayLength(gray) < w * hh) return 0;
+    std::vector<uint8_t> g(size_t(w) * hh);
+    env->GetByteArrayRegion(gray, 0, jsize(g.size()), reinterpret_cast<jbyte*>(g.data()));
+    auto tip = BrushTip::fromGray(g.data(), w, hh);
+    if (!tip) return 0;
+    return reinterpret_cast<jlong>(new std::shared_ptr<const BrushTip>(std::move(tip)));
+}
+
+JNIEXPORT void JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeTipRelease(JNIEnv*, jobject, jlong tip) {
+    delete reinterpret_cast<std::shared_ptr<const BrushTip>*>(tip);
+}
+
+JNIEXPORT void JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeSetBrushTip(JNIEnv*, jobject, jlong h, jlong tip) {
+    auto* c = ctx(h);
+    std::lock_guard<std::mutex> q(c->queueMutex);
+    if (tip) c->brush.tip = *reinterpret_cast<std::shared_ptr<const BrushTip>*>(tip);
+    else c->brush.tip.reset();
+}
+
+// Photoshop .abr -> packed little-endian records:
+// [count u32] then per brush: nameLen u32, name UTF-8, w i32, h i32,
+// diameter, spacing, angle, roundness, hardness (f32), then w*h gray bytes.
+JNIEXPORT jbyteArray JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeReadAbr(JNIEnv* env, jobject, jbyteArray data) {
+    const jsize n = env->GetArrayLength(data);
+    std::vector<uint8_t> in(size_t(n));
+    env->GetByteArrayRegion(data, 0, n, reinterpret_cast<jbyte*>(in.data()));
+    std::vector<AbrBrush> brushes;
+    std::string err;
+    if (!readAbr(in.data(), in.size(), brushes, &err)) return nullptr;
+    std::vector<uint8_t> out;
+    auto u32 = [&](uint32_t v) { for (int k = 0; k < 4; ++k) out.push_back(uint8_t(v >> (8 * k))); };
+    auto f32 = [&](float f) { uint32_t v; std::memcpy(&v, &f, 4); u32(v); };
+    u32(uint32_t(brushes.size()));
+    for (const AbrBrush& b : brushes) {
+        u32(uint32_t(b.name.size()));
+        out.insert(out.end(), b.name.begin(), b.name.end());
+        u32(uint32_t(b.width)); u32(uint32_t(b.height));
+        f32(b.diameter); f32(b.spacing); f32(b.angle); f32(b.roundness); f32(b.hardness);
+        out.insert(out.end(), b.gray.begin(), b.gray.end());
+    }
+    jbyteArray arr = env->NewByteArray(jsize(out.size()));
+    if (!arr) return nullptr;
+    env->SetByteArrayRegion(arr, 0, jsize(out.size()), reinterpret_cast<const jbyte*>(out.data()));
+    return arr;
 }
 
 JNIEXPORT void JNICALL

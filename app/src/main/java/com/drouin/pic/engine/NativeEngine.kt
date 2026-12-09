@@ -55,7 +55,7 @@ internal object NativeEngine {
     external fun nativeLiquify(handle: Long, op: Int): Int
     external fun nativeLiquifyDab(handle: Long, mode: Int, x: Float, y: Float, dx: Float, dy: Float, radius: Float, strength: Float)
     external fun nativeTransformCorner(handle: Long, corner: Int, x: Float, y: Float, mode: Int)
-    external fun nativeBrushPreview(params: FloatArray, w: Int, h: Int, ink: Int, under: Int): IntArray
+    external fun nativeBrushPreview(params: FloatArray, w: Int, h: Int, ink: Int, under: Int, tip: Long): IntArray
     external fun nativeHistoryLabels(handle: Long): ByteArray
     external fun nativeSetSymmetry(handle: Long, mode: Int, count: Int)
     external fun nativeSetGrid(handle: Long, spacing: Int)
@@ -79,6 +79,10 @@ internal object NativeEngine {
     external fun nativeGifFrame(gif: Long, px: IntArray, delayCs: Int, dither: Boolean): Boolean
     external fun nativeGifEnd(gif: Long): Boolean
     external fun nativeCaptureFrame(handle: Long, mode: Int, w: Int, h: Int, screenW: Int, screenH: Int): IntArray?
+    external fun nativeTipCreate(gray: ByteArray, w: Int, h: Int): Long
+    external fun nativeTipRelease(tip: Long)
+    external fun nativeSetBrushTip(handle: Long, tip: Long)
+    external fun nativeReadAbr(data: ByteArray): ByteArray?
     external fun nativeSetBrushTaper(handle: Long, start: Float, end: Float, minSize: Float, fingerPressure: Float)
     external fun nativeSetBrushColorJitter(handle: Long, hue: Float, sat: Float, value: Float, perStroke: Boolean)
 }
@@ -95,7 +99,7 @@ object BrushPreviews {
             if (b.smudge) 1f else 0f, b.bristles, if (b.angleFollowsStroke) 1f else 0f,
             b.taperStart, b.taperEnd, b.taperMin, b.fingerPressure,
         ),
-        w, h, ink, under,
+        w, h, ink, under, BrushTips.handle(b.tipId),
     )
 }
 
@@ -199,6 +203,7 @@ class Engine private constructor(private val handle: Long) {
         )
         NativeEngine.nativeSetBrushWet(handle, if (eraser) 0f else b.wetMix, b.paintLoad, b.smudge && !eraser, b.bristles, b.angleFollowsStroke)
         NativeEngine.nativeSetBrushTaper(handle, b.taperStart, b.taperEnd, b.taperMin, b.fingerPressure)
+        NativeEngine.nativeSetBrushTip(handle, if (eraser && b.tipId.isEmpty()) 0L else BrushTips.handle(b.tipId))
         NativeEngine.nativeSetBrushColorJitter(handle, if (eraser) 0f else b.hueJitter, if (eraser) 0f else b.satJitter, if (eraser) 0f else b.valJitter, b.colorJitterPerStroke)
     }
 

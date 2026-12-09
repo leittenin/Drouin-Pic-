@@ -1,0 +1,5 @@
+/home/claude/drouin-pic-/engine/build-asan/CMakeFiles/drouin_engine.dir
+/home/claude/drouin-pic-/engine/build-asan/CMakeFiles/engine_tests.dir
+/home/claude/drouin-pic-/engine/build-asan/CMakeFiles/test.dir
+/home/claude/drouin-pic-/engine/build-asan/CMakeFiles/edit_cache.dir
+/home/claude/drouin-pic-/engine/build-asan/CMakeFiles/rebuild_cache.dir

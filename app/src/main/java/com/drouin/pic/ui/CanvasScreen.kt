@@ -50,6 +50,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.using
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -313,8 +315,7 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                 Modifier.statusBarsPadding().padding(top = 52.dp, start = 12.dp, end = 12.dp)
                     .widthIn(max = 360.dp).fillMaxWidth()
                     .heightIn(max = 560.dp)
-                    .clip(RoundedCornerShape(22.dp)).background(Dp.Surface)
-                    .border(1.dp, Dp.Hairline, RoundedCornerShape(22.dp))
+                    .glass(RoundedCornerShape(22.dp))
                     .verticalScroll(rememberScrollState())
                     .padding(8.dp),
             ) {
@@ -401,11 +402,19 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
             val quick = !immersive && !picking && panel == Panel.None && (tool == Tool.Brush || tool == Tool.Eraser)
             val panelBox: @Composable (Modifier) -> Unit = { m ->
                 Box(
-                    m.clip(RoundedCornerShape(Dp.R.lg)).background(Dp.Surface)
-                        .border(1.dp, Dp.Hairline, RoundedCornerShape(Dp.R.lg))
+                    m.glass(RoundedCornerShape(Dp.R.lg))
                         .padding(14.dp),
                 ) {
-                    when (panel) {
+                    // Switching panels: the new one rises in while the old one fades out.
+                    androidx.compose.animation.AnimatedContent(
+                        targetState = panel,
+                        transitionSpec = {
+                            (fadeIn(androidx.compose.animation.core.tween(180)) + slideInVertically(androidx.compose.animation.core.tween(220)) { it / 10 }) togetherWith
+                                fadeOut(androidx.compose.animation.core.tween(90)) using androidx.compose.animation.SizeTransform(clip = false)
+                        },
+                        label = "panel",
+                    ) { shown ->
+                    when (shown) {
                         Panel.Brush -> BrushPanel(vm)
                         Panel.Color -> ColorPanel(vm) { vm.startPicking() }
                         Panel.Layers -> LayersPanel(vm) { importLauncher.launch("image/*") }
@@ -417,6 +426,7 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                         Panel.AnimSettings -> AnimSettingsPanel(vm)
                         Panel.AnimFrame -> AnimFramePanel(vm) { panel = Panel.None }
                         else -> Unit
+                    }
                     }
                 }
             }
@@ -493,8 +503,7 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
 private fun ContextBar(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
     Row(
         Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(bottom = 10.dp)
-            .clip(RoundedCornerShape(20.dp)).background(Dp.Surface)
-            .border(1.dp, Dp.Hairline, RoundedCornerShape(20.dp))
+            .glass(RoundedCornerShape(20.dp))
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content,
@@ -508,8 +517,7 @@ private fun SelectionBar(vm: CanvasViewModel) {
     val state by vm.state.collectAsState()
     Column(
         Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(bottom = 10.dp)
-            .clip(RoundedCornerShape(20.dp)).background(Dp.Surface)
-            .border(1.dp, Dp.Hairline, RoundedCornerShape(20.dp))
+            .glass(RoundedCornerShape(20.dp))
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -528,8 +536,7 @@ private fun TransformBar(vm: CanvasViewModel) {
     val mode by vm.transformMode.collectAsState()
     Column(
         Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(bottom = 10.dp)
-            .clip(RoundedCornerShape(20.dp)).background(Dp.Surface)
-            .border(1.dp, Dp.Hairline, RoundedCornerShape(20.dp))
+            .glass(RoundedCornerShape(20.dp))
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -563,8 +570,7 @@ private fun LiquifyBar(vm: CanvasViewModel) {
     val strength by vm.liquifyStrength.collectAsState()
     Column(
         Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(bottom = 10.dp)
-            .clip(RoundedCornerShape(20.dp)).background(Dp.Surface)
-            .border(1.dp, Dp.Hairline, RoundedCornerShape(20.dp))
+            .glass(RoundedCornerShape(20.dp))
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -620,7 +626,7 @@ private fun Toolbar(
         ColorButton(color, active = panel == Panel.Color) { setPanel(if (panel == Panel.Color) Panel.None else Panel.Color) }
     }
     val shape = RoundedCornerShape(Dp.R.xl)
-    val m = Modifier.clip(shape).background(Dp.Surface).border(1.dp, Dp.Hairline, shape).padding(4.dp)
+    val m = Modifier.glass(shape).padding(4.dp)
     if (vertical) Column(m, horizontalAlignment = Alignment.CenterHorizontally) { content() }
     else Row(m, verticalAlignment = Alignment.CenterVertically) { content() }
 }
@@ -639,7 +645,7 @@ private fun QuickAdjust(vm: CanvasViewModel, modifier: Modifier, onOpen: () -> U
     val view = androidx.compose.ui.platform.LocalView.current
     val shape = RoundedCornerShape(Dp.R.lg)
     Row(
-        modifier.clip(shape).background(Dp.Surface).border(1.dp, Dp.Hairline, shape).padding(3.dp),
+        modifier.glass(shape).padding(3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ScrubSegment(
@@ -760,8 +766,7 @@ private fun FillBar(vm: CanvasViewModel) {
     val all by vm.fillAllLayers.collectAsState()
     val gap by vm.fillGapClose.collectAsState()
     Column(
-        Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(bottom = 10.dp).clip(RoundedCornerShape(20.dp)).background(Dp.Surface)
-            .border(1.dp, Dp.Hairline, RoundedCornerShape(20.dp)).padding(10.dp),
+        Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(bottom = 10.dp).glass(RoundedCornerShape(20.dp)).padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         BasicText("Toque numa área para preencher com a cor atual.", style = Dp.small, modifier = Modifier.padding(start = 4.dp))
@@ -775,8 +780,7 @@ private fun FillBar(vm: CanvasViewModel) {
 private fun ShapeBar(vm: CanvasViewModel) {
     val kind by vm.shapeKind.collectAsState()
     Column(
-        Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(bottom = 10.dp).clip(RoundedCornerShape(20.dp)).background(Dp.Surface)
-            .border(1.dp, Dp.Hairline, RoundedCornerShape(20.dp)).padding(10.dp),
+        Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(bottom = 10.dp).glass(RoundedCornerShape(20.dp)).padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Segmented(ShapeKind.entries.map { it.label }, kind.ordinal, { vm.shapeKind.value = ShapeKind.entries[it] }, Modifier.fillMaxWidth())
@@ -795,7 +799,7 @@ private fun SymmetryPanel(vm: CanvasViewModel) {
         }
         if (mode == SymmetryMode.Radial || mode == SymmetryMode.Kaleidoscope)
             PillSlider("Segmentos", (count - 2) / 22f, "$count", { vm.setSymmetry(mode, 2 + (it * 22).roundToInt()) })
-        BasicText("O eixo aparece em laranja; o centro é o meio da tela. Vale para pincel, borracha e formas.", style = Dp.small)
+        BasicText("O eixo aparece em rosa; o centro é o meio da tela. Vale para pincel, borracha e formas.", style = Dp.small)
     }
 }
 
@@ -939,14 +943,13 @@ private fun AnimTimeline(vm: CanvasViewModel, panel: Panel, setPanel: (Panel) ->
         if (playing) scroll.scrollTo(target) else scroll.animateScrollTo(target)
     }
     Row(
-        Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(20.dp)).background(Dp.Surface)
-            .border(1.dp, Dp.Hairline, RoundedCornerShape(20.dp)).padding(6.dp),
+        Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(bottom = 8.dp).glass(RoundedCornerShape(20.dp)).padding(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(48.dp).clip(CircleShape).background(if (playing) Dp.Accent else Dp.AccentSoft).pressable(onClick = { vm.togglePlayback() }),
+            Modifier.size(48.dp).clip(CircleShape).background(Dp.AccentGradient).pressable(onClick = { vm.togglePlayback() }),
             contentAlignment = Alignment.Center,
-        ) { GlyphIcon(if (playing) Glyph.Pause else Glyph.Play, if (playing) Dp.OnAccent else Dp.Accent) }
+        ) { GlyphIcon(if (playing) Glyph.Pause else Glyph.Play, Dp.OnAccent) }
         Spacer(Modifier.width(6.dp))
         val cellPx = with(density) { 60.dp.toPx() }  // 56 dp cell + 4 dp gap
         Row(

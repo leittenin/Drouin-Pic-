@@ -9,42 +9,59 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Shape
+
+/** A floating glass panel: night-blue body, light top edge. */
+fun Modifier.glass(shape: Shape): Modifier = this.clip(shape).background(Dp.Surface).border(1.dp, Dp.GlassEdge, shape)
 
 /**
- * Drouin Pic visual language — "Grafite & Brasa".
+ * Drouin Pic visual language — "Aurora".
  *
  * Principles
- * - The artwork is the only colourful thing on screen. Interface surfaces are warm
- *   graphite glass that recedes; nothing frames the canvas.
- * - One accent, "brasa" (ember), means "active / now". It is never decoration.
+ * - The artwork stays the star: interface surfaces are deep night-blue glass that
+ *   recedes, with a faint light edge on top so panels read as floating layers.
+ * - One accent, the aurora gradient (coral → pink → violet), means "active / now"
+ *   and "the main action". It is never decoration.
  * - Soft geometry: generous radii, pill controls where the whole surface is the touch
  *   target, line icons drawn in code on a 24-unit grid with round caps.
- * - Motion is physical and short: springs, no linear fades longer than 200 ms.
+ * - Motion is physical and short: springs, sliding indicators, staggered entrances.
  * - Every control answers the finger: a slight press scale and a light haptic tick.
  */
 object Dp {
     // Surfaces
-    val Workspace = Color(0xFF17181C)
-    val Surface = Color(0xF2212227)
-    val SurfaceRaised = Color(0xFF2B2C32)
-    val SurfaceSunken = Color(0xFF1C1D21)
-    val Hairline = Color(0x22FFFFFF)
-    val Track = Color(0x1AFFFFFF)
-    val Scrim = Color(0x66000000)
+    val Workspace = Color(0xFF0E0F16)
+    val Surface = Color(0xF0181A26)
+    val SurfaceRaised = Color(0xFF2A2C3F)
+    val SurfaceSunken = Color(0xFF12131C)
+    val Hairline = Color(0x24FFFFFF)
+    val Track = Color(0x17FFFFFF)
+    val Scrim = Color(0x8C05060C)
 
     // Content
-    val Text = Color(0xFFEFEDE8)        // slightly warm white, like paper under lamp light
-    val TextMuted = Color(0x99EFEDE8)
-    val TextDisabled = Color(0x3DEFEDE8)
+    val Text = Color(0xFFF3F1FA)        // cool paper white
+    val TextMuted = Color(0xA3F3F1FA)
+    val TextDisabled = Color(0x3DF3F1FA)
 
-    // Accent: brasa
-    val Accent = Color(0xFFFF6B3D)
-    val AccentDeep = Color(0xFFE2502A)
-    val AccentSoft = Color(0x2EFF6B3D)
-    val OnAccent = Color(0xFF1A1310)  // text/icons on the accent colour
-    val AccentGlow = Brush.radialGradient(listOf(Color(0x55FF6B3D), Color(0x00FF6B3D)))
-    val Danger = Color(0xFFFF5A5A)
-    val Positive = Color(0xFF7FD6A0)
+    // Accent: aurora
+    val Coral = Color(0xFFFF7A59)
+    val Accent = Color(0xFFFF4F8B)       // pink: the solid form of the accent
+    val Violet = Color(0xFF8B5CFF)
+    val AccentDeep = Color(0xFFE23D78)
+    val AccentSoft = Color(0x2EFF4F8B)
+    val OnAccent = Color(0xFFFFFFFF)     // text/icons on the accent
+    val AccentGradient = Brush.linearGradient(listOf(Coral, Accent, Violet))
+    val AccentGradientH = Brush.horizontalGradient(listOf(Coral, Accent, Violet))
+    val AccentGlow = Brush.radialGradient(listOf(Color(0x66FF4F8B), Color(0x00FF4F8B)))
+    val GlassEdge = Brush.verticalGradient(listOf(Color(0x33FFFFFF), Color(0x0AFFFFFF)))
+    val Backdrop = Brush.radialGradient(
+        listOf(Color(0xFF1D1733), Color(0xFF0E0F16)), center = androidx.compose.ui.geometry.Offset(200f, 0f), radius = 1600f,
+    )
+    val Danger = Color(0xFFFF5A6E)
+    val Positive = Color(0xFF6EE7B7)
 
     // Type scale (system sans; numbers in readouts use tabular figures via monospace)
     val display = TextStyle(color = Text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp)
@@ -62,4 +79,5 @@ object Dp {
     // Motion
     val pressSpring = spring<Float>(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium)
     val panelSpring = spring<Float>(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
+    val dpSpring = spring<androidx.compose.ui.unit.Dp>(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)
 }

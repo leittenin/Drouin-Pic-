@@ -42,6 +42,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -81,40 +83,43 @@ fun GalleryScreen(vm: CanvasViewModel) {
         if (uri != null) vm.importProject(uri)
     }
 
-    Box(Modifier.fillMaxSize().background(Dp.Workspace)) {
+    Box(Modifier.fillMaxSize().background(Dp.Workspace).background(Dp.Backdrop)) {
         Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 16.dp)) {
             Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f), verticalAlignment = Alignment.Bottom) {
-                    BasicText("Drouin", style = Dp.display)
-                    BasicText(" Pic", style = Dp.display.copy(color = Dp.Accent))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        BasicText("Drouin", style = Dp.display.copy(fontSize = 26.sp))
+                        BasicText(" Pic", style = Dp.display.copy(fontSize = 26.sp, brush = Dp.AccentGradientH))
+                    }
+                    BasicText(if (projects.isEmpty()) "Seu estúdio de desenho" else "${projects.size} desenho" + if (projects.size == 1) "" else "s", style = Dp.small)
                 }
                 SmallButton("Importar", Modifier.width(96.dp)) { importLauncher.launch(arrayOf("*/*")) }
-                Spacer(Modifier.width(8.dp))
-                SmallButton("Nova tela", Modifier.width(110.dp), accent = true) { creating = true }
             }
-            if (projects.isEmpty()) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Logo()
-                        Spacer(Modifier.height(18.dp))
-                        BasicText("Nenhum desenho ainda.", style = Dp.label)
-                        BasicText("Toque em \"Nova tela\" para começar.", style = Dp.small)
-                    }
-                }
-            } else {
-                BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val cols = (maxWidth / 170.dp).toInt().coerceIn(2, 6)
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        projects.chunked(cols).forEach { row ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                row.forEach { p ->
-                                    ProjectCard(vm, p, Modifier.weight(1f), onOpen = { vm.openProject(p) }, onMenu = { menuFor = p })
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val cols = (maxWidth / 170.dp).toInt().coerceIn(2, 6)
+                // "New drawing" is always the first tile, then the drawings, newest first.
+                val tiles: List<ProjectMeta?> = listOf<ProjectMeta?>(null) + projects
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    tiles.chunked(cols).forEachIndexed { r, row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            row.forEachIndexed { c, p ->
+                                val order = r * cols + c
+                                Entrance(order, Modifier.weight(1f)) {
+                                    if (p == null) NewTile { creating = true }
+                                    else ProjectCard(vm, p, Modifier, onOpen = { vm.openProject(p) }, onMenu = { menuFor = p })
                                 }
-                                repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
                             }
+                            repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
                         }
-                        Spacer(Modifier.height(24.dp))
                     }
+                    if (projects.isEmpty()) {
+                        Column(Modifier.fillMaxWidth().padding(top = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Logo()
+                            Spacer(Modifier.height(12.dp))
+                            BasicText("Toque em \"Nova tela\" para começar.", style = Dp.small)
+                        }
+                    }
+                    Spacer(Modifier.height(24.dp))
                 }
             }
         }
@@ -139,6 +144,41 @@ fun GalleryScreen(vm: CanvasViewModel) {
     }
 }
 
+/** Tiles appear one after another: a short rise and fade, staggered by position. */
+@Composable
+private fun Entrance(order: Int, modifier: Modifier, content: @Composable () -> Unit) {
+    val anim = remember { androidx.compose.animation.core.Animatable(0f) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(40L * order.coerceAtMost(12))
+        anim.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.75f, stiffness = 300f))
+    }
+    Box(modifier.graphicsLayer {
+        alpha = anim.value.coerceIn(0f, 1f)
+        translationY = (1f - anim.value) * 40f
+        val k = 0.92f + 0.08f * anim.value
+        scaleX = k; scaleY = k
+    }) { content() }
+}
+
+/** The "new drawing" tile: aurora gradient with a plus. */
+@Composable
+private fun NewTile(onClick: () -> Unit) {
+    Column(Modifier.pressable(pressedScale = 0.95f, onClick = onClick)) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(Dp.R.lg)).background(Dp.AccentGradient),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(Modifier.size(54.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Color(0x33FFFFFF)), contentAlignment = Alignment.Center) {
+                GlyphIcon(Glyph.Plus, Color.White)
+            }
+        }
+        Column(Modifier.padding(top = 6.dp, start = 2.dp)) {
+            BasicText("Nova tela", style = Dp.label)
+            BasicText("tamanho à sua escolha", style = Dp.small)
+        }
+    }
+}
+
 @Composable
 private fun ProjectCard(vm: CanvasViewModel, p: ProjectMeta, modifier: Modifier, onOpen: () -> Unit, onMenu: () -> Unit) {
     val file = vm.store.thumb(p.id)
@@ -147,8 +187,8 @@ private fun ProjectCard(vm: CanvasViewModel, p: ProjectMeta, modifier: Modifier,
     }
     Column(modifier.pressable(pressedScale = 0.96f, onLongPress = onMenu, onClick = onOpen)) {
         Box(
-            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(Dp.R.md)).background(Dp.SurfaceSunken)
-                .border(1.dp, Dp.Hairline, RoundedCornerShape(Dp.R.md)),
+            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(Dp.R.lg)).background(Dp.SurfaceSunken)
+                .border(1.dp, Dp.GlassEdge, RoundedCornerShape(Dp.R.lg)),
             contentAlignment = Alignment.Center,
         ) {
             if (thumb != null) Image(thumb, p.name, Modifier.fillMaxSize().padding(8.dp), contentScale = ContentScale.Fit)
@@ -170,7 +210,7 @@ private fun Sheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
         AnimatedVisibility(true, enter = fadeIn() + slideInVertically { it / 3 }, exit = fadeOut() + slideOutVertically { it / 3 }) {
             Box(
                 Modifier.navigationBarsPadding().padding(12.dp).widthIn(max = 480.dp).fillMaxWidth()
-                    .clip(RoundedCornerShape(Dp.R.lg)).background(Dp.Surface).border(1.dp, Dp.Hairline, RoundedCornerShape(Dp.R.lg))
+                    .glass(RoundedCornerShape(Dp.R.lg))
                     .pointerInput(Unit) { detectTapGestures { } }  // taps inside don't dismiss
                     .padding(16.dp),
             ) { content() }

@@ -7,11 +7,28 @@
 
 #include "core.h"
 
+#include <memory>
+#include <vector>
+
 namespace drouin {
 
 enum class BlendTool : uint8_t {
     Paint = 0,   // source-over with the brush colour
     Erase = 1,   // removes alpha (destination-out)
+};
+
+// Stamp brush tip: a grayscale image (255 = full paint) used as the dab shape instead
+// of the round falloff. Stored square (padded) with a mip pyramid, so a big tip drawn
+// small stays smooth instead of aliasing.
+struct BrushTip {
+    int size = 0;                              // level 0 is size x size
+    std::vector<std::vector<uint8_t>> levels;  // level n is (size >> n) square
+    // gray: w x h, one byte per pixel. Larger tips are reduced to maxSize.
+    static std::shared_ptr<const BrushTip> fromGray(const uint8_t* gray, int w, int h, int maxSize = 512);
+    // Coverage 0..1 at (u, v) in -1..1 across the tip, on the level for a dab of
+    // `dabDiameter` pixels (bilinear, 0 outside).
+    float sample(float u, float v, int level) const;
+    int levelFor(float dabDiameter) const;
 };
 
 struct BrushParams {
@@ -55,6 +72,7 @@ struct BrushParams {
     float taperMin = 0.1f;         // size at the very tip, fraction of the full size
     // Devices without pressure (fingers): pressure is simulated from speed.
     float fingerPressure = 0.6f;   // 0 = constant, 1 = strong (slow = full, fast = light)
+    std::shared_ptr<const BrushTip> tip;  // stamp shape (null = round brush with hardness)
     Color color{0.08f, 0.08f, 0.1f, 1.0f};
     BlendTool tool = BlendTool::Paint;
 };

@@ -130,12 +130,26 @@ class BrushLibrary(private val file: File) {
 
     fun find(id: String): BrushPreset? = all.firstOrNull { it.id == id }
 
-    fun addCustom(name: String, settings: BrushSettings): BrushPreset {
-        val p = BrushPreset("custom-${System.currentTimeMillis()}", name, CAT_CUSTOM, settings, custom = true)
+    private var idCounter = 0
+    private fun newId() = "custom-${System.currentTimeMillis()}-${idCounter++}"
+
+    fun addCustom(name: String, settings: BrushSettings, category: String = CAT_CUSTOM): BrushPreset {
+        val p = BrushPreset(newId(), name, category, settings, custom = true)
         _custom.add(p)
         save()
         return p
     }
+
+    /** Many brushes at once (an imported set): one write. */
+    fun addCustomAll(items: List<Pair<String, BrushSettings>>, category: String): List<BrushPreset> {
+        val added = items.map { (n, st) -> BrushPreset(newId(), n, category, st, custom = true) }
+        _custom.addAll(added)
+        save()
+        return added
+    }
+
+    /** Tip ids still used by some brush (so unused tip files can be deleted). */
+    fun usedTips(): Set<String> = all.map { it.settings.tipId }.filter { it.isNotEmpty() }.toSet()
 
     fun updateCustom(id: String, settings: BrushSettings) {
         val i = _custom.indexOfFirst { it.id == id }
@@ -152,7 +166,8 @@ class BrushLibrary(private val file: File) {
             val arr = JSONArray(file.readText())
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
-                _custom.add(BrushPreset(o.getString("id"), o.getString("name"), CAT_CUSTOM,
+                val cat = o.optString("category", CAT_CUSTOM).takeIf { it == CAT_IMPORTED } ?: CAT_CUSTOM
+                _custom.add(BrushPreset(o.getString("id"), o.getString("name"), cat,
                     BrushSettings.fromJson(o.getJSONObject("settings")), custom = true))
             }
         }
@@ -161,7 +176,7 @@ class BrushLibrary(private val file: File) {
     private fun save() {
         val arr = JSONArray()
         _custom.forEach { p ->
-            arr.put(JSONObject().put("id", p.id).put("name", p.name).put("settings", p.settings.toJson()))
+            arr.put(JSONObject().put("id", p.id).put("name", p.name).put("category", p.category).put("settings", p.settings.toJson()))
         }
         val tmp = File(file.parentFile, file.name + ".tmp")
         tmp.writeText(arr.toString())
@@ -175,6 +190,7 @@ class BrushLibrary(private val file: File) {
         const val CAT_OIL = "Óleo"
         const val CAT_TEXTURE = "Texturas"
         const val CAT_CUSTOM = "Meus pincéis"
-        val categories = listOf(CAT_SKETCH, CAT_INK, CAT_PAINT, CAT_OIL, CAT_TEXTURE, CAT_CUSTOM)
+        const val CAT_IMPORTED = "Importados"
+        val categories = listOf(CAT_SKETCH, CAT_INK, CAT_PAINT, CAT_OIL, CAT_TEXTURE, CAT_CUSTOM, CAT_IMPORTED)
     }
 }
