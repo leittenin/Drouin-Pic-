@@ -2,6 +2,13 @@
 
 Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
+## 0.11.0 — Conforto para os olhos, perspectiva e quadrinhos
+
+- Conforto para os olhos: "Escurecer o papel" e "Papel morno" (menu do zoom ou Ferramentas → Conforto). Só muda o que aparece na tela (multiplicação na GPU sobre o papel); desenho, exportações, conta-gotas e gravações continuam com as cores reais
+- Perspectiva: 1, 2 ou 3 pontos de fuga, com raios-guia coloridos por ponto e linha do horizonte; pontos arrastáveis na tela (dois dedos continuam navegando). Assistência de desenho: depois de ~14 dp o traço escolhe a guia mais próxima da direção (linha até o ponto de fuga, vertical ou horizontal) e segue reto por ela, sem tremer no começo. Salvo no projeto
+- Quadrinhos: 9 modelos de página, espaço entre quadros, margem, espessura da borda; tocar num quadro seleciona, pontos nos cantos/lados redimensionam, arrastar o meio move; dividir ↔/↕, novo, excluir. "Aplicar" desenha as bordas com antisserrilhado na camada "Bordas dos quadros" e, opcionalmente, cria um grupo por quadro (fundo branco + camada de desenho recortada, o traço não passa da borda). Dá para voltar, mudar e "Atualizar bordas" (mesma camada, um desfazer). Salvo no projeto
+- Motor: 539 verificações (bordas por dentro, recorte por quadro, reaplicar e desfazer, borda antisserrilhada)
+
 ## 0.10.0 — Visual "Aurora" e pincéis de fora (Photoshop, Procreate, imagens)
 
 - Nova identidade visual "Aurora": fundo azul-noite, painéis de vidro com borda de luz, destaque em degradê coral → rosa → violeta (ferramenta ativa, botões principais, chips, interruptores, controles deslizantes), ícone e logo atualizados

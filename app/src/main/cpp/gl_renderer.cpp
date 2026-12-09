@@ -734,7 +734,31 @@ void GlRenderer::drawGuides(const Document& doc, const float m[9], float zoom) {
         }
         default: break;
     }
-    if (grid.empty() && axes.empty()) return;
+    // Perspective: rays from each vanishing point, and the horizon.
+    std::vector<float> persp[3], horizon, panels, panelSel;
+    if (perspMode_ > 0) {
+        const float len = std::hypot(W, H) * 6.0f;
+        const int rays = 48;
+        for (int v = 0; v < std::min(perspMode_, 3); ++v) {
+            const float vx = persp_[v * 2], vy = persp_[v * 2 + 1];
+            for (int k = 0; k < rays; ++k) {
+                const float a = 2 * pi * k / rays;
+                seg(persp[v], vx, vy, vx + std::cos(a) * len, vy + std::sin(a) * len);
+            }
+        }
+        if (perspMode_ == 1) seg(horizon, persp_[0] - len, persp_[1], persp_[0] + len, persp_[1]);
+        else {
+            const float dx = persp_[2] - persp_[0], dy = persp_[3] - persp_[1];
+            const float d = std::max(1e-3f, std::hypot(dx, dy));
+            seg(horizon, persp_[0] - dx / d * len, persp_[1] - dy / d * len, persp_[2] + dx / d * len, persp_[3] + dy / d * len);
+        }
+    }
+    for (size_t i = 0; i + 3 < panelRects_.size(); i += 4) {
+        const float x0 = panelRects_[i], y0 = panelRects_[i + 1], x1 = x0 + panelRects_[i + 2], y1 = y0 + panelRects_[i + 3];
+        auto& v = int(i / 4) == panelSel_ ? panelSel : panels;
+        seg(v, x0, y0, x1, y0); seg(v, x1, y0, x1, y1); seg(v, x1, y1, x0, y1); seg(v, x0, y1, x0, y0);
+    }
+    if (grid.empty() && axes.empty() && perspMode_ == 0 && panelRects_.empty()) return;
     glUseProgram(lineProgram_);
     glUniformMatrix3fv(uLineMatrix_, 1, GL_FALSE, m);
     glUniform1f(uLineZoom_, zoom);
@@ -748,6 +772,12 @@ void GlRenderer::drawGuides(const Document& doc, const float m[9], float zoom) {
     };
     drawSet(grid, 0.45f, 0.62f, 1.0f, 0.28f);
     drawSet(axes, 1.0f, 0.31f, 0.55f, 0.85f);  // aurora pink
+    drawSet(persp[0], 0.30f, 0.75f, 1.0f, 0.30f);  // one colour per vanishing point
+    drawSet(persp[1], 0.65f, 0.45f, 1.0f, 0.30f);
+    drawSet(persp[2], 0.35f, 0.90f, 0.60f, 0.30f);
+    drawSet(horizon, 1.0f, 0.65f, 0.35f, 0.85f);
+    drawSet(panels, 0.30f, 0.75f, 1.0f, 0.9f);
+    drawSet(panelSel, 1.0f, 0.31f, 0.55f, 1.0f);
     glUniform4f(uLineSolid_, 0, 0, 0, 0);
 }
 
@@ -836,6 +866,22 @@ int GlRenderer::draw(Document& doc, const ViewTransform& view, double timeMs) {
         glBindFramebuffer(GL_FRAMEBUFFER, outFbo_);
     }
     if (capturing_) { glBindVertexArray(0); return uploads; }
+
+    // Eye comfort: multiply the paper by a darker, warmer tone (screen only).
+    if (dim_ > 0.001f || warm_ > 0.001f) {
+        glBindVertexArray(vao_);
+        glUseProgram(solidProgram_);
+        glUniformMatrix3fv(uSolidMatrix_, 1, GL_FALSE, c.m);
+        glUniform2f(uSolidOrigin_, 0, 0);
+        glUniform2f(uSolidSize_, float(doc.width()), float(doc.height()));
+        const float k = 1.0f - std::clamp(dim_, 0.0f, 0.7f), w = std::clamp(warm_, 0.0f, 1.0f);
+        glUniform4f(uSolidColor_, k, k * (1.0f - 0.07f * w), k * (1.0f - 0.22f * w), 1.0f);
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFunc(GL_ZERO, GL_SRC_COLOR);  // destination x colour
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        setBlend(BlendMode::Normal);
+    }
 
     drawGuides(doc, c.m, view.zoom());
 

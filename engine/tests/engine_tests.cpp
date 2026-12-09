@@ -1470,6 +1470,44 @@ static void testAbr() {
     CHECK(!readAbr(junk.data() + 2, 10, out, &err));
 }
 
+static void testComicPanels() {
+    std::puts("quadrinhos: bordas por dentro, camadas recortadas por quadro, reaplicar");
+    Document doc(400, 300);
+    std::vector<PanelRect> panels = {{20, 20, 170, 260}, {210, 20, 170, 120}, {210, 160, 170, 120}};
+    const uint32_t b = doc.applyComicPanels(panels, 6, {0, 0, 0, 1}, true, {1, 1, 1, 1}, 0);
+    CHECK(b != 0);
+    // borders layer on top, 3 groups (base + drawing + group) below
+    CHECK(doc.layers().back()->id() == b);
+    CHECK(doc.layers().size() == 1 + 1 + 9);
+    CHECK(doc.samplePixel(22, 100).r < 0.05f);         // inside the border band
+    CHECK(doc.samplePixel(30, 100).r > 0.95f);         // panel interior: white
+    CHECK(doc.samplePixel(200, 100).r > 0.95f);        // gutter: paper
+    NEAR(doc.samplePixel(20, 100).a, 1.0f, 0.01);
+    // Active layer = drawing layer of panel 1, clipped to its base.
+    const Layer* active = doc.layerById(doc.activeLayerId());
+    CHECK(active && active->name() == "Desenho" && active->clipped() && active->parent() != 0);
+    // Paint across the gutter on panel 1's drawing layer: nothing shows outside panel 1.
+    BrushParams red = hardBlack(60); red.color = {1, 0, 0, 1};
+    line(doc, red, {100, 150}, {300, 150}, 1.0f, 30);
+    CHECK(doc.samplePixel(100, 150).r > 0.9f && doc.samplePixel(100, 150).g < 0.1f);  // inside panel 1: red
+    CHECK(doc.samplePixel(200, 150).g > 0.9f);                                         // gutter untouched
+    CHECK(doc.samplePixel(300, 100).g > 0.9f);                                         // panel 2 untouched
+    // Re-apply with other rectangles: same borders layer, old borders gone, one undo step.
+    const size_t n = doc.layers().size();
+    const uint32_t b2 = doc.applyComicPanels({{40, 40, 320, 220}}, 4, {0, 0, 1, 1}, false, {1, 1, 1, 1}, b);
+    CHECK(b2 == b && doc.layers().size() == n);
+    CHECK(doc.samplePixel(42, 150).b > 0.9f && doc.samplePixel(42, 150).r < 0.1f);
+    CHECK(doc.samplePixel(22, 50).r > 0.9f || doc.samplePixel(22, 50).g > 0.9f);       // old border cleared
+    CHECK(doc.undo());
+    CHECK(doc.samplePixel(22, 100).r < 0.05f);                                         // old borders back
+    // Anti-aliased edge: a border at a half-pixel edge gives partial coverage.
+    Document aa(100, 100);
+    aa.applyComicPanels({{10.5f, 10, 50, 50}}, 3, {0, 0, 0, 1}, false, {1, 1, 1, 1}, 0);
+    const Color e = aa.samplePixel(10, 30);
+    CHECK(e.r > 0.3f && e.r < 0.7f);
+    CHECK(aa.applyComicPanels({}, 3, {0, 0, 0, 1}, false, {1, 1, 1, 1}, 0) == 0);
+}
+
 int main() {
     testPaintAndUndo();
     testOpacityCap();
@@ -1506,6 +1544,7 @@ int main() {
     testShapeFit();
     testStampTip();
     testAbr();
+    testComicPanels();
     benchmark();
     std::printf("\n%d verificações, %d falhas\n", g_passed + g_failed, g_failed);
     return g_failed ? 1 : 0;

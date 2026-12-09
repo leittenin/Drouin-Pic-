@@ -874,6 +874,70 @@ Java_com_drouin_pic_engine_NativeEngine_nativeSetGrid(JNIEnv*, jobject, jlong h,
     c->renderer.setGrid(spacing);
 }
 
+JNIEXPORT void JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeSetDisplayFilter(JNIEnv*, jobject, jlong h, jfloat dim, jfloat warm) {
+    auto* c = ctx(h);
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    c->renderer.setDisplayFilter(dim, warm);
+}
+
+JNIEXPORT void JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeSetPerspective(JNIEnv* env, jobject, jlong h, jint mode, jfloatArray pts) {
+    auto* c = ctx(h);
+    float p[6] = {0, 0, 0, 0, 0, 0};
+    if (pts) env->GetFloatArrayRegion(pts, 0, std::min<jsize>(6, env->GetArrayLength(pts)), p);
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    c->renderer.setPerspective(mode, p);
+}
+
+JNIEXPORT void JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeSetPanelGuides(JNIEnv* env, jobject, jlong h, jfloatArray rects, jint selected) {
+    auto* c = ctx(h);
+    std::vector<float> r;
+    if (rects) { r.resize(size_t(env->GetArrayLength(rects))); env->GetFloatArrayRegion(rects, 0, jsize(r.size()), r.data()); }
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    c->renderer.setPanelGuides(std::move(r), selected);
+}
+
+// Maps x,y pairs between screen and canvas with the current view.
+JNIEXPORT jfloatArray JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeMapPoints(JNIEnv* env, jobject, jlong h, jfloatArray pts, jboolean toScreen) {
+    auto* c = ctx(h);
+    const jsize n = env->GetArrayLength(pts);
+    std::vector<float> v(size_t(n));
+    env->GetFloatArrayRegion(pts, 0, n, v.data());
+    ViewTransform view;
+    {
+        std::lock_guard<std::mutex> q(c->queueMutex);
+        view = c->view;
+    }
+    for (jsize i = 0; i + 1 < n; i += 2) {
+        const Vec2 r = toScreen ? view.canvasToScreen({v[size_t(i)], v[size_t(i) + 1]}) : view.screenToCanvas({v[size_t(i)], v[size_t(i) + 1]});
+        v[size_t(i)] = r.x;
+        v[size_t(i) + 1] = r.y;
+    }
+    jfloatArray out = env->NewFloatArray(n);
+    env->SetFloatArrayRegion(out, 0, n, v.data());
+    return out;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeApplyComicPanels(JNIEnv* env, jobject, jlong h, jfloatArray rects, jfloat border,
+                                                               jint borderArgb, jboolean layerPerPanel, jint fillArgb, jint bordersId) {
+    auto* c = ctx(h);
+    std::vector<float> r(size_t(env->GetArrayLength(rects)));
+    env->GetFloatArrayRegion(rects, 0, jsize(r.size()), r.data());
+    std::vector<PanelRect> panels;
+    for (size_t i = 0; i + 3 < r.size(); i += 4) panels.push_back({r[i], r[i + 1], r[i + 2], r[i + 3]});
+    auto col = [](jint argb) {
+        const uint32_t v = uint32_t(argb);
+        return Color{((v >> 16) & 255) / 255.0f, ((v >> 8) & 255) / 255.0f, (v & 255) / 255.0f, ((v >> 24) & 255) / 255.0f};
+    };
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    c->drainLocked();
+    return jint(c->doc->applyComicPanels(panels, border, col(borderArgb), layerPerPanel, col(fillArgb), uint32_t(bordersId)));
+}
+
 // Bucket fill at a screen point.
 JNIEXPORT jboolean JNICALL
 Java_com_drouin_pic_engine_NativeEngine_nativeFill(JNIEnv*, jobject, jlong h, jfloat sx, jfloat sy, jint argb, jfloat tolerance,

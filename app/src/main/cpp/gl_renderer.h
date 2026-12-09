@@ -42,6 +42,15 @@ public:
     bool capture(Document& doc, const ViewTransform& view, int w, int h, std::vector<uint8_t>& rgba);
     // Grid overlay every `spacing` canvas pixels (0 = off).
     void setGrid(int spacing) { gridSpacing_ = spacing; }
+    // Eye comfort: darkens (0..0.7) and warms (0..1) the paper on screen only.
+    void setDisplayFilter(float dim, float warm) { dim_ = dim; warm_ = warm; }
+    // Perspective guide: mode 0 off, 1..3 vanishing points (x,y canvas pairs in pts).
+    void setPerspective(int mode, const float* pts) {
+        perspMode_ = mode;
+        for (int i = 0; i < 6; ++i) persp_[i] = pts ? pts[i] : 0.0f;
+    }
+    // Comic panels being edited: x,y,w,h per panel; `selected` highlighted.
+    void setPanelGuides(std::vector<float> rects, int selected) { panelRects_ = std::move(rects); panelSel_ = selected; }
 
 private:
     struct TexKey {
@@ -115,6 +124,11 @@ private:
     GLint uLineMatrix_ = -1, uLineZoom_ = -1, uLineTime_ = -1, uLineSolid_ = -1;
     GLuint guideVao_ = 0, guideVbo_ = 0;
     int gridSpacing_ = 0;
+    float dim_ = 0.0f, warm_ = 0.0f;
+    int perspMode_ = 0;
+    float persp_[6] = {0, 0, 0, 0, 0, 0};
+    std::vector<float> panelRects_;
+    int panelSel_ = -1;
     GLint uScrSrc_ = -1, uScrDst_ = -1, uScrOpacity_ = -1, uScrMode_ = -1, uScrScreen_ = -1, uScrTint_ = -1;
     // Animation: look of each top-level item this frame, and the one being drawn.
     std::vector<FrameLook> rootLook_;

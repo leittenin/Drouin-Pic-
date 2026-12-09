@@ -262,6 +262,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             dirty = !file.exists()  // a brand-new canvas is saved right away
             _saveStatus.value = if (dirty) SaveStatus.Pending else SaveStatus.Saved
             loadAnimation(e)
+            loadGuides(e)
             refreshAll()
             if (dirty) save()
             startRecorder(p)
@@ -1008,6 +1009,335 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Saves now if anything changed (called when the app goes to the background). */
+    // ------------------------------------------------------------------ eye comfort
+    /** Darkens (0..0.6) and warms (0..1) the white paper on screen only: drawings and exports don't change. */
+    val paperDim = MutableStateFlow(prefs.getFloat("paper_dim", 0f))
+    val paperWarm = MutableStateFlow(prefs.getFloat("paper_warm", 0f))
+    fun setPaperComfort(dim: Float = paperDim.value, warm: Float = paperWarm.value) {
+        paperDim.value = dim.coerceIn(0f, 0.6f); paperWarm.value = warm.coerceIn(0f, 1f)
+        prefs.edit().putFloat("paper_dim", paperDim.value).putFloat("paper_warm", paperWarm.value).apply()
+        _engine.value?.setDisplayFilter(paperDim.value, paperWarm.value)
+        _frame.value++
+    }
+
+    // ------------------------------------------------------------------ guides: perspective and comic panels
+    enum class GuideEdit { None, Perspective, Panels }
+    val guideEdit = MutableStateFlow(GuideEdit.None)
+    private val _guideTick = MutableStateFlow(0)
+    val guideTick: StateFlow<Int> = _guideTick  // redraw the handles (view or guides changed)
+
+    /** mode 0 off, 1..3 vanishing points; pts = x,y canvas pairs; assist = strokes follow the guides. */
+    data class Perspective(val mode: Int = 0, val pts: List<Float> = List(6) { 0f }, val assist: Boolean = false)
+    val perspective = MutableStateFlow(Perspective())
+
+    data class Panels(
+        val rects: List<List<Float>> = emptyList(),  // x, y, w, h (canvas px)
+        val border: Float = 8f,
+        val gutter: Float = 0f,
+        val margin: Float = 0f,
+        val layerPerPanel: Boolean = true,
+        val bordersLayer: Int = 0,
+        val template: Int = -1,
+    )
+    val panels = MutableStateFlow(Panels())
+    val selectedPanel = MutableStateFlow(-1)
+
+    private fun writeMeta(key: String, value: org.json.JSONObject) {
+        val e = _engine.value ?: return
+        val root = runCatching { org.json.JSONObject(e.meta.ifBlank { "{}" }) }.getOrDefault(org.json.JSONObject())
+        root.put(key, value)
+        e.meta = root.toString()
+        markDirty()
+    }
+
+    private fun loadGuides(e: Engine) {
+        val root = runCatching { org.json.JSONObject(e.meta.ifBlank { "{}" }) }.getOrDefault(org.json.JSONObject())
+        perspective.value = root.optJSONObject("persp")?.let { o ->
+            val arr = o.optJSONArray("pts")
+            Perspective(o.optInt("mode").coerceIn(0, 3), List(6) { i -> arr?.optDouble(i, 0.0)?.toFloat() ?: 0f }, o.optBoolean("assist"))
+        } ?: Perspective()
+        panels.value = root.optJSONObject("panels")?.let { o ->
+            val rs = o.optJSONArray("rects")
+            Panels(
+                rects = (0 until (rs?.length() ?: 0)).map { i -> rs!!.getJSONArray(i).let { a -> List(4) { k -> a.getDouble(k).toFloat() } } },
+                border = o.optDouble("border", 8.0).toFloat(), gutter = o.optDouble("gutter", 0.0).toFloat(),
+                margin = o.optDouble("margin", 0.0).toFloat(), layerPerPanel = o.optBoolean("layerPerPanel", true),
+                bordersLayer = o.optInt("bordersLayer"), template = o.optInt("template", -1),
+            )
+        } ?: Panels()
+        guideEdit.value = GuideEdit.None
+        selectedPanel.value = -1
+        e.setDisplayFilter(paperDim.value, paperWarm.value)
+        pushGuides()
+    }
+
+    private fun pushGuides() {
+        val e = _engine.value ?: return
+        val p = perspective.value
+        e.setPerspective(p.mode, p.pts.toFloatArray())
+        val editingPanels = guideEdit.value == GuideEdit.Panels
+        e.setPanelGuides(if (editingPanels) panels.value.rects.flatten().toFloatArray() else null, selectedPanel.value)
+        _guideTick.value++
+        _frame.value++
+    }
+
+    fun refreshGuides() { _guideTick.value++ }
+
+    fun setGuideEdit(m: GuideEdit) {
+        guideEdit.value = m
+        if (m == GuideEdit.Panels && panels.value.rects.isEmpty()) applyPanelTemplate(0)
+        pushGuides()
+    }
+
+    private fun savePerspective() {
+        val p = perspective.value
+        writeMeta("persp", org.json.JSONObject().put("mode", p.mode).put("assist", p.assist).put("pts", org.json.JSONArray(p.pts.map { it.toDouble() })))
+        pushGuides()
+    }
+
+    /** Switches the number of vanishing points; new ones start at sensible places on the page. */
+    fun setPerspectiveMode(mode: Int) {
+        val st = _engine.value?.state() ?: return
+        val w = st.canvasWidth.toFloat(); val h = st.canvasHeight.toFloat()
+        val cur = perspective.value
+        val pts = cur.pts.toMutableList()
+        if (cur.mode == 0 || pts.all { it == 0f }) {
+            pts[0] = w * 0.5f; pts[1] = h * 0.4f
+        }
+        if (mode >= 2 && (cur.mode < 2 || (pts[2] == 0f && pts[3] == 0f))) {
+            pts[0] = w * 0.12f; pts[1] = h * 0.4f; pts[2] = w * 0.88f; pts[3] = h * 0.4f
+        }
+        if (mode == 3 && (cur.mode < 3 || (pts[4] == 0f && pts[5] == 0f))) { pts[4] = w * 0.5f; pts[5] = h * 0.95f }
+        perspective.value = cur.copy(mode = mode.coerceIn(0, 3), pts = pts, assist = if (mode == 0) false else cur.assist)
+        if (mode == 0 && guideEdit.value == GuideEdit.Perspective) guideEdit.value = GuideEdit.None
+        savePerspective()
+    }
+
+    fun setPerspectiveAssist(on: Boolean) { perspective.value = perspective.value.copy(assist = on); savePerspective() }
+
+    /** For the canvas: where strokes may snap. Entries [type, x, y]: type 0 = point (screen), 1 = direction. */
+    fun assistTargets(): FloatArray? {
+        val p = perspective.value
+        val e = _engine.value ?: return null
+        if (p.mode == 0 || !p.assist || guideEdit.value != GuideEdit.None) return null
+        val s = e.toScreen((p.pts.take(p.mode * 2) + listOf(0f, 0f, 1000f, 0f, 0f, 1000f)).toFloatArray())
+        val n = p.mode * 2
+        val ox = s[n]; val oy = s[n + 1]
+        val hx = s[n + 2] - ox; val hy = s[n + 3] - oy
+        val vx = s[n + 4] - ox; val vy = s[n + 5] - oy
+        val out = ArrayList<Float>()
+        for (i in 0 until p.mode) { out += 0f; out += s[i * 2]; out += s[i * 2 + 1] }
+        if (p.mode <= 2) { out += 1f; out += vx; out += vy }   // verticals
+        if (p.mode == 1) { out += 1f; out += hx; out += hy }   // horizontals
+        return out.toFloatArray()
+    }
+
+    // ---- comic panels
+    val panelTemplates = listOf("1 quadro", "2 lado a lado", "2 empilhados", "3 faixas", "4 (2×2)", "1 + 2", "2 + 1", "6 (2×3)", "Mangá 5")
+
+    private fun savePanels() {
+        val p = panels.value
+        writeMeta("panels", org.json.JSONObject().put("border", p.border.toDouble()).put("gutter", p.gutter.toDouble())
+            .put("margin", p.margin.toDouble()).put("layerPerPanel", p.layerPerPanel).put("bordersLayer", p.bordersLayer)
+            .put("template", p.template)
+            .put("rects", org.json.JSONArray(p.rects.map { r -> org.json.JSONArray(r.map { it.toDouble() }) })))
+        pushGuides()
+    }
+
+    /** Lays out a template inside the margins, with the gutter between panels. */
+    fun applyPanelTemplate(t: Int) {
+        val st = _engine.value?.state() ?: return
+        val w = st.canvasWidth.toFloat(); val h = st.canvasHeight.toFloat()
+        val cur = panels.value
+        val m = if (cur.margin > 0f) cur.margin else minOf(w, h) * 0.06f
+        val g = if (cur.gutter > 0f) cur.gutter else minOf(w, h) * 0.025f
+        val border = if (cur.rects.isEmpty() && cur.template < 0) (minOf(w, h) * 0.004f).coerceIn(2f, 24f) else cur.border
+        val x0 = m; val y0 = m; val iw = w - 2 * m; val ih = h - 2 * m
+        // rows of relative widths, with relative heights
+        fun grid(rows: List<Pair<Float, List<Float>>>): List<List<Float>> {
+            val out = ArrayList<List<Float>>()
+            val totalH = rows.sumOf { it.first.toDouble() }.toFloat()
+            var y = y0
+            val usableH = ih - g * (rows.size - 1)
+            for ((rh, cols) in rows) {
+                val hh = usableH * rh / totalH
+                val totalW = cols.sum()
+                val usableW = iw - g * (cols.size - 1)
+                var x = x0
+                for (c in cols) { val ww = usableW * c / totalW; out.add(listOf(x, y, ww, hh)); x += ww + g }
+                y += hh + g
+            }
+            return out
+        }
+        val rects = when (t) {
+            0 -> grid(listOf(1f to listOf(1f)))
+            1 -> grid(listOf(1f to listOf(1f, 1f)))
+            2 -> grid(listOf(1f to listOf(1f), 1f to listOf(1f)))
+            3 -> grid(listOf(1f to listOf(1f), 1f to listOf(1f), 1f to listOf(1f)))
+            4 -> grid(listOf(1f to listOf(1f, 1f), 1f to listOf(1f, 1f)))
+            5 -> grid(listOf(1.2f to listOf(1f), 1f to listOf(1f, 1f)))
+            6 -> grid(listOf(1f to listOf(1f, 1f), 1.2f to listOf(1f)))
+            7 -> grid(listOf(1f to listOf(1f, 1f), 1f to listOf(1f, 1f), 1f to listOf(1f, 1f)))
+            else -> grid(listOf(1f to listOf(1.6f, 1f), 1.3f to listOf(1f), 1f to listOf(1f, 1.4f)))
+        }
+        panels.value = cur.copy(rects = rects, gutter = g, margin = m, border = border, template = t)
+        selectedPanel.value = -1
+        savePanels()
+    }
+
+    fun setPanelStyle(border: Float = panels.value.border, layerPerPanel: Boolean = panels.value.layerPerPanel) {
+        panels.value = panels.value.copy(border = border.coerceIn(0f, 120f), layerPerPanel = layerPerPanel); savePanels()
+    }
+
+    /** Re-lays out the current template with new spacing (only while it's still a template). */
+    fun setPanelSpacing(gutter: Float, margin: Float) {
+        val t = panels.value.template
+        panels.value = panels.value.copy(gutter = gutter.coerceAtLeast(0f), margin = margin.coerceAtLeast(0f))
+        if (t >= 0) applyPanelTemplate(t) else savePanels()
+    }
+
+    /** Splits the selected panel in two (vertical line = side by side). */
+    fun splitPanel(vertical: Boolean) {
+        val i = selectedPanel.value
+        val cur = panels.value
+        val r = cur.rects.getOrNull(i) ?: return
+        val g = cur.gutter
+        val (a, b) = if (vertical) {
+            val ww = (r[2] - g) / 2f
+            listOf(r[0], r[1], ww, r[3]) to listOf(r[0] + ww + g, r[1], ww, r[3])
+        } else {
+            val hh = (r[3] - g) / 2f
+            listOf(r[0], r[1], r[2], hh) to listOf(r[0], r[1] + hh + g, r[2], hh)
+        }
+        if (a[2] < 16f || a[3] < 16f) return
+        val list = cur.rects.toMutableList(); list[i] = a; list.add(i + 1, b)
+        panels.value = cur.copy(rects = list, template = -1)
+        savePanels()
+    }
+
+    fun deletePanel() {
+        val i = selectedPanel.value
+        val cur = panels.value
+        if (i !in cur.rects.indices) return
+        panels.value = cur.copy(rects = cur.rects.toMutableList().also { it.removeAt(i) }, template = -1)
+        selectedPanel.value = -1
+        savePanels()
+    }
+
+    fun addPanel() {
+        val st = _engine.value?.state() ?: return
+        val w = st.canvasWidth.toFloat(); val h = st.canvasHeight.toFloat()
+        val cur = panels.value
+        panels.value = cur.copy(rects = cur.rects + listOf(listOf(w * 0.3f, h * 0.35f, w * 0.4f, h * 0.3f)), template = -1)
+        selectedPanel.value = panels.value.rects.size - 1
+        savePanels()
+    }
+
+    /** Draws the borders (and the per-panel layers the first time) on the page. */
+    fun applyPanels() {
+        val e = _engine.value ?: return
+        val p = panels.value
+        if (p.rects.isEmpty()) { showMessage("Não há quadros para aplicar."); return }
+        val existing = p.bordersLayer.takeIf { id -> _layers.value.any { it.id == id } } ?: 0
+        val id = e.applyComicPanels(p.rects.flatten().toFloatArray(), p.border, 0xFF111111.toInt(),
+            p.layerPerPanel && existing == 0, 0xFFFFFFFF.toInt(), existing)
+        if (id == 0) { showMessage("Não foi possível aplicar os quadros (limite de camadas?)."); return }
+        panels.value = p.copy(bordersLayer = id)
+        guideEdit.value = GuideEdit.None
+        selectedPanel.value = -1
+        savePanels()
+        afterEdit()
+        showToast(if (existing != 0) "Quadros atualizados" else if (p.layerPerPanel) "Quadros aplicados · cada um com sua camada" else "Quadros aplicados")
+    }
+
+    // ---- handles on the canvas (vanishing points / panel corners and edges)
+    private var dragStartCanvas: FloatArray? = null
+    private var dragRectStart: List<Float>? = null
+
+    /** Screen positions of the draggable handles for the guide being edited. */
+    fun guideHandles(): FloatArray? {
+        val e = _engine.value ?: return null
+        return when (guideEdit.value) {
+            GuideEdit.Perspective -> perspective.value.let { p -> if (p.mode == 0) null else e.toScreen(p.pts.take(p.mode * 2).toFloatArray()) }
+            GuideEdit.Panels -> panels.value.rects.getOrNull(selectedPanel.value)?.let { r ->
+                val x0 = r[0]; val y0 = r[1]; val x1 = r[0] + r[2]; val y1 = r[1] + r[3]
+                val mx = (x0 + x1) / 2; val my = (y0 + y1) / 2
+                // corners TL, TR, BR, BL, then edges top, right, bottom, left
+                e.toScreen(floatArrayOf(x0, y0, x1, y0, x1, y1, x0, y1, mx, y0, x1, my, mx, y1, x0, my))
+            }
+            GuideEdit.None -> null
+        }
+    }
+
+    fun onGuideDown(x: Float, y: Float, handle: Int) {
+        val e = _engine.value ?: return
+        dragStartCanvas = e.toCanvas(floatArrayOf(x, y))
+        dragRectStart = panels.value.rects.getOrNull(selectedPanel.value)
+    }
+
+    fun onGuideDrag(handle: Int, x: Float, y: Float) {
+        val e = _engine.value ?: return
+        val c = e.toCanvas(floatArrayOf(x, y))
+        when (guideEdit.value) {
+            GuideEdit.Perspective -> if (handle >= 0) {
+                val p = perspective.value
+                val pts = p.pts.toMutableList(); pts[handle * 2] = c[0]; pts[handle * 2 + 1] = c[1]
+                perspective.value = p.copy(pts = pts)
+                pushGuides()
+            }
+            GuideEdit.Panels -> {
+                val r0 = dragRectStart ?: return
+                val s0 = dragStartCanvas ?: return
+                val dx = c[0] - s0[0]; val dy = c[1] - s0[1]
+                var x0 = r0[0]; var y0 = r0[1]; var x1 = r0[0] + r0[2]; var y1 = r0[1] + r0[3]
+                when (handle) {
+                    -1 -> { x0 += dx; x1 += dx; y0 += dy; y1 += dy }  // whole panel
+                    0 -> { x0 += dx; y0 += dy }
+                    1 -> { x1 += dx; y0 += dy }
+                    2 -> { x1 += dx; y1 += dy }
+                    3 -> { x0 += dx; y1 += dy }
+                    4 -> y0 += dy
+                    5 -> x1 += dx
+                    6 -> y1 += dy
+                    7 -> x0 += dx
+                }
+                val nx0 = minOf(x0, x1); val ny0 = minOf(y0, y1)
+                val nw = maxOf(16f, kotlin.math.abs(x1 - x0)); val nh = maxOf(16f, kotlin.math.abs(y1 - y0))
+                val list = panels.value.rects.toMutableList()
+                val i = selectedPanel.value
+                if (i in list.indices) { list[i] = listOf(nx0, ny0, nw, nh); panels.value = panels.value.copy(rects = list, template = -1); pushGuides() }
+            }
+            GuideEdit.None -> Unit
+        }
+    }
+
+    fun onGuideUp(x: Float, y: Float, moved: Boolean, handle: Int) {
+        val e = _engine.value ?: return
+        when (guideEdit.value) {
+            GuideEdit.Perspective -> if (moved) savePerspective()
+            GuideEdit.Panels -> {
+                if (!moved) {
+                    // Tap: select the panel under the finger (topmost first), or none.
+                    val c = e.toCanvas(floatArrayOf(x, y))
+                    selectedPanel.value = panels.value.rects.indexOfLast { r -> c[0] in r[0]..(r[0] + r[2]) && c[1] in r[1]..(r[1] + r[3]) }
+                    pushGuides()
+                } else savePanels()
+            }
+            GuideEdit.None -> Unit
+        }
+        dragStartCanvas = null; dragRectStart = null
+    }
+
+    /** Whether a drag starting here edits a guide (handle or inside the selected panel). */
+    fun guideGrabs(x: Float, y: Float, handle: Int): Boolean {
+        if (handle >= 0) return true
+        if (guideEdit.value != GuideEdit.Panels) return false
+        val e = _engine.value ?: return false
+        val r = panels.value.rects.getOrNull(selectedPanel.value) ?: return false
+        val c = e.toCanvas(floatArrayOf(x, y))
+        return c[0] in r[0]..(r[0] + r[2]) && c[1] in r[1]..(r[1] + r[3])
+    }
+
     // ------------------------------------------------------------------ animation
     // Every top-level layer or group is one frame (bottom = first), like an animation
     // assistant: only the current frame shows, with onion skins around it.

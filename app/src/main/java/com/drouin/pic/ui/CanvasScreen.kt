@@ -88,7 +88,7 @@ import com.drouin.pic.engine.ViewAction
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
-private enum class Panel { None, Brush, Color, Layers, View, Tools, Symmetry, Text, Export, Record, AnimSettings, AnimFrame }
+private enum class Panel { None, Brush, Color, Layers, View, Tools, Symmetry, Text, Export, Record, AnimSettings, AnimFrame, Perspective, Comic }
 
 @Composable
 fun CanvasScreen(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (Boolean) -> Unit) {
@@ -104,6 +104,7 @@ fun CanvasScreen(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (Bo
             CanvasHost(vm, e, { shapePreview = it }) { selectionPreview = it }
             SelectionPreview(selectionPreview)
             ShapePreview(shapePreview)
+            GuideHandles(vm)
             TransformOverlay(vm)
             Chrome(vm, immersive, onImmersiveChange)
         }
@@ -135,6 +136,7 @@ private fun CanvasHost(vm: CanvasViewModel, engine: Engine, onShape: (Pair<Float
             CanvasView(ctx, engine, object : CanvasView.Listener {
                 override fun primaryAction(): PrimaryAction = when {
                     vm.picking.value -> PrimaryAction.Pick
+                    vm.guideEdit.value != CanvasViewModel.GuideEdit.None -> PrimaryAction.EditGuides
                     vm.tool.value == Tool.Select -> when (vm.selectShape.value) {
                         SelectShape.Rect -> PrimaryAction.SelectRect
                         SelectShape.Ellipse -> PrimaryAction.SelectEllipse
@@ -152,7 +154,12 @@ private fun CanvasHost(vm: CanvasViewModel, engine: Engine, onShape: (Pair<Float
                 }
                 override fun onPrepareStroke(eraserTip: Boolean) = vm.prepareStroke(eraserTip)
                 override fun onDocumentChanged() = vm.documentChanged()
-                override fun onViewChanged() { vm.refreshState(); vm.refreshTransformBox() }
+                override fun onViewChanged() { vm.refreshState(); vm.refreshTransformBox(); vm.refreshGuides() }
+                override fun assistTargets(): FloatArray? = vm.assistTargets()
+                override fun guideHandles(): FloatArray? = vm.guideHandles()
+                override fun onGuideDown(x: Float, y: Float, handle: Int) = vm.onGuideDown(x, y, handle)
+                override fun onGuideDrag(handle: Int, x: Float, y: Float) = vm.onGuideDrag(handle, x, y)
+                override fun onGuideUp(x: Float, y: Float, moved: Boolean, handle: Int) = vm.onGuideUp(x, y, moved, handle)
                 override fun onUndoGesture() = vm.undo()
                 override fun onRedoGesture() = vm.redo()
                 override fun onSelectionPreview(points: FloatArray?) = onPreview(points)
@@ -269,6 +276,14 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
     val saveStatus by vm.saveStatus.collectAsState()
     val picking by vm.picking.collectAsState()
     var panel by remember { mutableStateOf(Panel.None) }
+    // Perspective points / comic panels are editable on the canvas while their panel is open.
+    LaunchedEffect(panel) {
+        vm.setGuideEdit(when (panel) {
+            Panel.Perspective -> CanvasViewModel.GuideEdit.Perspective
+            Panel.Comic -> CanvasViewModel.GuideEdit.Panels
+            else -> CanvasViewModel.GuideEdit.None
+        })
+    }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) vm.importImage(uri)
     }
@@ -328,6 +343,11 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                 val grid by vm.gridSpacing.collectAsState()
                 ToggleRow("Grade", grid > 0) { vm.setGrid(if (it) 200 else 0) }
                 if (grid > 0) PillSlider("Espaço da grade", (grid - 25f) / 975f, "$grid px", { vm.setGrid((25 + it * 975).roundToInt()) })
+                val dim by vm.paperDim.collectAsState()
+                val warm by vm.paperWarm.collectAsState()
+                BasicText("Conforto para os olhos (só na tela)", style = Dp.small, modifier = Modifier.padding(start = 12.dp, top = 6.dp))
+                PillSlider("Escurecer o papel", dim / 0.6f, if (dim < 0.01f) "desligado" else pct(dim / 0.6f), { vm.setPaperComfort(dim = it * 0.6f) })
+                PillSlider("Papel morno", warm, if (warm < 0.01f) "desligado" else pct(warm), { vm.setPaperComfort(warm = it) })
                 val qs by vm.quickShapeMode.collectAsState()
                 BasicText("Correção de formas", style = Dp.small, modifier = Modifier.padding(start = 12.dp, top = 6.dp))
                 Segmented(listOf("Desligada", "Segurar no fim", "Automática"), qs, { vm.setQuickShapeMode(it) }, Modifier.fillMaxWidth().padding(horizontal = 4.dp))
@@ -397,7 +417,7 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
         BoxWithConstraints(Modifier.fillMaxSize()) {
             // Tablets and wide windows: tools on the left edge, panels docked on the right.
             val wide = maxWidth >= 600.dp
-            val showPanel = !immersive && panel in setOf(Panel.Brush, Panel.Color, Panel.Layers, Panel.Tools, Panel.Symmetry, Panel.Text, Panel.Export, Panel.Record, Panel.AnimSettings, Panel.AnimFrame)
+            val showPanel = !immersive && panel in setOf(Panel.Brush, Panel.Color, Panel.Layers, Panel.Tools, Panel.Symmetry, Panel.Text, Panel.Export, Panel.Record, Panel.AnimSettings, Panel.AnimFrame, Panel.Perspective, Panel.Comic)
             val quick = !immersive && !picking && panel == Panel.None && (tool == Tool.Brush || tool == Tool.Eraser)
             val panelBox: @Composable (Modifier) -> Unit = { m ->
                 Box(
@@ -424,6 +444,8 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                         Panel.Record -> RecordPanel(vm)
                         Panel.AnimSettings -> AnimSettingsPanel(vm)
                         Panel.AnimFrame -> AnimFramePanel(vm) { panel = Panel.None }
+                        Panel.Perspective -> PerspectivePanel(vm)
+                        Panel.Comic -> ComicPanel(vm)
                         else -> Unit
                     }
                     }
@@ -738,6 +760,10 @@ private fun ToolsPanel(vm: CanvasViewModel, open: (Panel) -> Unit) {
             ToolTile(Glyph.Export, "Exportar", active = false) { open(Panel.Export) }
             val rec by vm.recordScreen.collectAsState()
             ToolTile(Glyph.Record, "Gravação", active = rec) { open(Panel.Record) }
+            val persp by vm.perspective.collectAsState()
+            ToolTile(Glyph.Perspective, "Perspectiva", active = persp.mode > 0) { open(Panel.Perspective) }
+            ToolTile(Glyph.Comic, "Quadrinhos", active = false) { open(Panel.Comic) }
+            ToolTile(Glyph.Eye, "Conforto", active = vm.paperDim.collectAsState().value > 0.01f || vm.paperWarm.collectAsState().value > 0.01f) { open(Panel.View) }
             val animOn by vm.anim.collectAsState()
             ToolTile(Glyph.Film, "Animação", active = animOn.enabled) {
                 if (!animOn.enabled) { vm.setAnimationEnabled(true); open(Panel.None) } else open(Panel.AnimSettings)
@@ -1132,6 +1158,88 @@ private fun AnimSettingsPanel(vm: CanvasViewModel) {
             "Cada quadro todo pintado ocupa até %.0f MB de memória (traços finos ocupam bem menos).".format(perFrameMb) +
                 if (heavy) " Esta tela é grande para animar: para muitos quadros, prefira até Full HD (1920×1080)." else "",
             style = Dp.small.copy(color = if (heavy) Dp.Danger else Dp.TextMuted),
+        )
+    }
+}
+
+// ------------------------------------------------------------------ guides on the canvas
+
+/** Draggable dots for vanishing points or the selected comic panel's corners and edges. */
+@Composable
+private fun GuideHandles(vm: CanvasViewModel) {
+    val tick by vm.guideTick.collectAsState()
+    val mode by vm.guideEdit.collectAsState()
+    if (mode == CanvasViewModel.GuideEdit.None) return
+    val pts = remember(tick, mode) { vm.guideHandles() } ?: return
+    val colors = listOf(Color(0xFF4DBFFF), Color(0xFFA673FF), Color(0xFF59E699))
+    Canvas(Modifier.fillMaxSize()) {
+        var k = 0
+        while (k + 1 < pts.size) {
+            val c = Offset(pts[k], pts[k + 1])
+            val i = k / 2
+            val fill = if (mode == CanvasViewModel.GuideEdit.Perspective) colors[i % 3] else Dp.Accent
+            val r = if (mode == CanvasViewModel.GuideEdit.Panels && i >= 4) 7.dp.toPx() else 10.dp.toPx()
+            drawCircle(Color.Black.copy(alpha = 0.35f), r + 3.dp.toPx(), c)
+            drawCircle(Color.White, r + 1.5.dp.toPx(), c)
+            drawCircle(fill, r, c)
+            k += 2
+        }
+    }
+}
+
+@Composable
+private fun PerspectivePanel(vm: CanvasViewModel) {
+    val p by vm.perspective.collectAsState()
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        BasicText("Perspectiva", style = Dp.title)
+        Segmented(listOf("Desligada", "1 ponto", "2 pontos", "3 pontos"), p.mode, { vm.setPerspectiveMode(it) }, Modifier.fillMaxWidth())
+        if (p.mode > 0) {
+            ToggleRow("Assistência de desenho", p.assist) { vm.setPerspectiveAssist(it) }
+            BasicText(
+                "Arraste os pontos coloridos na tela para mudar os pontos de fuga (com dois dedos você continua movendo e dando zoom). " +
+                    when (p.mode) {
+                        1 -> "Com a assistência, cada traço segue a linha até o ponto de fuga, a horizontal ou a vertical — a mais próxima da direção em que você começa."
+                        2 -> "Com a assistência, cada traço segue uma linha até um dos dois pontos de fuga ou a vertical."
+                        else -> "Com a assistência, cada traço segue uma linha até um dos três pontos de fuga."
+                    } + " A linha laranja é o horizonte.",
+                style = Dp.small,
+            )
+        } else BasicText("Escolha quantos pontos de fuga quer usar. As guias aparecem por cima do desenho e não saem na exportação.", style = Dp.small)
+    }
+}
+
+@Composable
+private fun ComicPanel(vm: CanvasViewModel) {
+    val p by vm.panels.collectAsState()
+    val sel by vm.selectedPanel.collectAsState()
+    val st by vm.state.collectAsState()
+    val short = minOf(st.canvasWidth, st.canvasHeight).toFloat().coerceAtLeast(1f)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        BasicText("Quadrinhos", style = Dp.title)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            vm.panelTemplates.forEachIndexed { i, name -> Chip(name, selected = p.template == i) { vm.applyPanelTemplate(i) } }
+        }
+        PillSlider("Espaço entre quadros", (p.gutter / (short * 0.08f)).coerceIn(0f, 1f), "${p.gutter.roundToInt()} px",
+            { vm.setPanelSpacing(gutter = it * short * 0.08f, margin = p.margin) })
+        PillSlider("Margem da página", (p.margin / (short * 0.15f)).coerceIn(0f, 1f), "${p.margin.roundToInt()} px",
+            { vm.setPanelSpacing(gutter = p.gutter, margin = it * short * 0.15f) })
+        PillSlider("Espessura da borda", (p.border / 40f).coerceIn(0f, 1f), "${p.border.roundToInt()} px", { vm.setPanelStyle(border = it * 40f) })
+        BasicText(if (sel >= 0) "Quadro ${sel + 1} selecionado: arraste os pontos para redimensionar ou o meio para mover." else "Toque num quadro para editar.", style = Dp.small)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SmallButton("Dividir ↔", Modifier.weight(1f), enabled = sel >= 0) { vm.splitPanel(vertical = true) }
+            SmallButton("Dividir ↕", Modifier.weight(1f), enabled = sel >= 0) { vm.splitPanel(vertical = false) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SmallButton("Novo quadro", Modifier.weight(1f)) { vm.addPanel() }
+            SmallButton("Excluir", Modifier.weight(1f), enabled = sel >= 0) { vm.deletePanel() }
+        }
+        val first = p.bordersLayer == 0
+        if (first) ToggleRow("Uma camada por quadro (o desenho não passa da borda)", p.layerPerPanel) { vm.setPanelStyle(layerPerPanel = it) }
+        SmallButton(if (first) "Aplicar na página" else "Atualizar bordas", Modifier.fillMaxWidth(), accent = true) { vm.applyPanels() }
+        BasicText(
+            if (first) "As bordas vão para a camada \"Bordas dos quadros\", no topo. Dá para voltar aqui, mudar os quadros e atualizar."
+            else "As bordas da camada \"Bordas dos quadros\" são redesenhadas; as camadas de cada quadro continuam como estão.",
+            style = Dp.small,
         )
     }
 }

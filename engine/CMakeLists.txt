@@ -29,6 +29,7 @@ add_library(drouin_engine STATIC
     src/shapefit.cpp
     src/tip.cpp
     src/abr.cpp
+    src/comics.cpp
 )
 target_include_directories(drouin_engine PUBLIC include)
 target_link_libraries(drouin_engine PUBLIC ZLIB::ZLIB)

@@ -79,6 +79,11 @@ internal object NativeEngine {
     external fun nativeGifFrame(gif: Long, px: IntArray, delayCs: Int, dither: Boolean): Boolean
     external fun nativeGifEnd(gif: Long): Boolean
     external fun nativeCaptureFrame(handle: Long, mode: Int, w: Int, h: Int, screenW: Int, screenH: Int): IntArray?
+    external fun nativeSetDisplayFilter(handle: Long, dim: Float, warm: Float)
+    external fun nativeSetPerspective(handle: Long, mode: Int, pts: FloatArray?)
+    external fun nativeSetPanelGuides(handle: Long, rects: FloatArray?, selected: Int)
+    external fun nativeMapPoints(handle: Long, pts: FloatArray, toScreen: Boolean): FloatArray
+    external fun nativeApplyComicPanels(handle: Long, rects: FloatArray, border: Float, borderArgb: Int, layerPerPanel: Boolean, fillArgb: Int, bordersId: Int): Int
     external fun nativeTipCreate(gray: ByteArray, w: Int, h: Int): Long
     external fun nativeTipRelease(tip: Long)
     external fun nativeSetBrushTip(handle: Long, tip: Long)
@@ -217,6 +222,14 @@ class Engine private constructor(private val handle: Long) {
     var meta: String
         get() = String(NativeEngine.nativeGetMeta(handle), Charsets.UTF_8)
         set(v) = NativeEngine.nativeSetMeta(handle, v.toByteArray(Charsets.UTF_8))
+    fun setDisplayFilter(dim: Float, warm: Float) = NativeEngine.nativeSetDisplayFilter(handle, dim, warm)
+    fun setPerspective(mode: Int, pts: FloatArray?) = NativeEngine.nativeSetPerspective(handle, mode, pts)
+    fun setPanelGuides(rects: FloatArray?, selected: Int) = NativeEngine.nativeSetPanelGuides(handle, rects, selected)
+    fun toScreen(pts: FloatArray): FloatArray = NativeEngine.nativeMapPoints(handle, pts, true)
+    fun toCanvas(pts: FloatArray): FloatArray = NativeEngine.nativeMapPoints(handle, pts, false)
+    fun applyComicPanels(rects: FloatArray, border: Float, borderArgb: Int, layerPerPanel: Boolean, fillArgb: Int, bordersId: Int) =
+        NativeEngine.nativeApplyComicPanels(handle, rects, border, borderArgb, layerPerPanel, fillArgb, bordersId)
+
     /** Soundtrack stored inside the project file (original audio file bytes). */
     fun setAudio(bytes: ByteArray?) = NativeEngine.nativeSetAudio(handle, bytes)
     fun audioSize(): Int = NativeEngine.nativeAudioSize(handle)

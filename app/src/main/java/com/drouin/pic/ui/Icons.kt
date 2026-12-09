@@ -23,7 +23,7 @@ enum class Glyph {
     Lock, Mask, Picker, Trash, Up, Down, Copy, Merge, Check, Close, FlipH, FlipV, Image, Clip,
     Folder, ChevronRight, ChevronDown, Swirl, Group,
     CatSketch, CatInk, CatPaint, CatOil, CatTexture, CatMine,
-    Fill, Shapes, Text, Symmetry, Export, Grid, Tools, Gallery, Record, Play, Pause, Film,
+    Fill, Shapes, Text, Symmetry, Export, Grid, Tools, Gallery, Record, Play, Pause, Film, Perspective, Comic, Eye,
 }
 
 @Composable
@@ -352,6 +352,24 @@ private fun DrawScope.drawGlyph(g: Glyph, tint: Color) {
             drawCircle(tint.copy(alpha = 0.45f), 1.6f * u, p(6f, 15f))
             drawCircle(tint, 1.9f * u, p(12f, 10f))
             drawCircle(tint.copy(alpha = 0.45f), 1.6f * u, p(18f, 15f))
+        }
+        Glyph.Perspective -> {
+            // a box receding to a vanishing point on the horizon
+            drawLine(tint, p(2f, 9f), p(22f, 9f), strokeWidth = 1.2f * u, cap = StrokeCap.Round)
+            drawCircle(tint, 1.6f * u, p(12f, 9f))
+            val box = Path().apply { moveTo(4f * u, 21f * u); lineTo(10f * u, 13f * u); lineTo(14f * u, 13f * u); lineTo(20f * u, 21f * u); close() }
+            drawPath(box, tint, style = stroke)
+        }
+        Glyph.Comic -> {
+            drawRoundRect(tint, topLeft = p(3f, 3f), size = Size(8f * u, 10f * u), cornerRadius = CornerRadius(1.2f * u), style = stroke)
+            drawRoundRect(tint, topLeft = p(13f, 3f), size = Size(8f * u, 6f * u), cornerRadius = CornerRadius(1.2f * u), style = stroke)
+            drawRoundRect(tint, topLeft = p(13f, 11f), size = Size(8f * u, 10f * u), cornerRadius = CornerRadius(1.2f * u), style = stroke)
+            drawRoundRect(tint, topLeft = p(3f, 15f), size = Size(8f * u, 6f * u), cornerRadius = CornerRadius(1.2f * u), style = stroke)
+        }
+        Glyph.Eye -> {
+            val eye = Path().apply { moveTo(2.5f * u, 12f * u); quadraticTo(12f * u, 3f * u, 21.5f * u, 12f * u); quadraticTo(12f * u, 21f * u, 2.5f * u, 12f * u); close() }
+            drawPath(eye, tint, style = stroke)
+            drawCircle(tint, 3.2f * u, p(12f, 12f))
         }
     }
 }

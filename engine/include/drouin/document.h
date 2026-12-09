@@ -118,6 +118,11 @@ struct Animation {
     bool lastIsForeground = false;   // last frame always visible on top
 };
 
+// A comic panel on the page, in canvas pixels.
+struct PanelRect {
+    float x = 0, y = 0, w = 0, h = 0;
+};
+
 // How one top-level item is drawn in animation mode.
 struct FrameLook {
     bool show = true;
@@ -302,6 +307,15 @@ public:
     bool moveFrame(int from, int to);      // reorders whole frames
     // Selects the frame for painting: its layer, or the top plain layer inside a group.
     bool selectFrame(int f);
+    // ---- Comic panels ----
+    // Draws the panel borders (inside each rectangle, anti-aliased) on a layer at the top:
+    // `bordersLayer` if it still exists (its pixels are replaced), else a new one.
+    // layerPerPanel: also adds, below the borders, one group per panel with a filled
+    // base and a clipped drawing layer, so painting stays inside that panel.
+    // One undo step. Returns the borders layer id (0 on failure).
+    uint32_t applyComicPanels(const std::vector<PanelRect>& panels, float border, const Color& borderColor,
+                              bool layerPerPanel, const Color& panelFill, uint32_t bordersLayer);
+
     // Opaque app data stored in the file.
     const std::string& meta() const { return meta_; }
     void setMeta(const std::string& m) { meta_ = m; }

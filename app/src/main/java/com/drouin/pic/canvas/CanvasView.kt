@@ -17,7 +17,7 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /** What a single pen/finger does on the canvas, decided by the current tool. */
-enum class PrimaryAction { Draw, SelectRect, SelectEllipse, SelectLasso, MoveContent, Pick, Liquify, Fill, ShapeLine, ShapeRect, ShapeEllipse }
+enum class PrimaryAction { Draw, SelectRect, SelectEllipse, SelectLasso, MoveContent, Pick, Liquify, Fill, ShapeLine, ShapeRect, ShapeEllipse, EditGuides }
 
 /**
  * The drawing surface. Rendering happens on the GLSurfaceView thread; input is read
@@ -60,6 +60,13 @@ class CanvasView(
         /** Shape tool: outline being dragged (null = none) and the final shape. */
         fun onShapePreview(points: FloatArray?, closed: Boolean)
         fun onShapeDone(points: FloatArray, closed: Boolean, uptime: Long)
+        /** Perspective assist: entries [type, x, y] (0 = vanishing point on screen, 1 = direction), or null. */
+        fun assistTargets(): FloatArray?
+        /** Editing perspective points or comic panels: handle positions (screen x,y pairs). */
+        fun guideHandles(): FloatArray?
+        fun onGuideDown(x: Float, y: Float, handle: Int)
+        fun onGuideDrag(handle: Int, x: Float, y: Float)
+        fun onGuideUp(x: Float, y: Float, moved: Boolean, handle: Int)
         /** Shape correction: 0 off, 1 hold the pen still at the end, 2 automatic on release. */
         fun quickShapeMode(): Int
         /** Replace the stroke just drawn by a corrected shape (replace = undo the previous one first). */
@@ -102,6 +109,8 @@ class CanvasView(
     }
     private val lasso = ArrayList<Float>()
     private var cornerIndex = -1
+    private var guideHandle = -1
+    private var guideMoved = false
     private var liqX = 0f
     private var liqY = 0f
     private val handleRadius = 36f * context.resources.displayMetrics.density
@@ -255,11 +264,26 @@ class CanvasView(
                 holdX = startX; holdY = startY
                 removeCallbacks(holdCheck)
                 listener.onPrepareStroke(ev.getToolType(index) == MotionEvent.TOOL_TYPE_ERASER)
+                startAssist(startX, startY)
                 engine.strokeBegin(ev.eventTime)
                 sendSamples(ev, index, includeHistory = false)
                 requestRender()
             }
             PrimaryAction.SelectLasso -> { lasso.clear(); lasso.add(startX); lasso.add(startY) }
+            PrimaryAction.EditGuides -> {
+                guideHandle = -1
+                guideMoved = false
+                listener.guideHandles()?.let { h ->
+                    var best = handleRadius
+                    var k = 0
+                    while (k + 1 < h.size) {
+                        val d = hypot(h[k] - startX, h[k + 1] - startY)
+                        if (d < best) { best = d; guideHandle = k / 2 }
+                        k += 2
+                    }
+                }
+                listener.onGuideDown(startX, startY, guideHandle)
+            }
             PrimaryAction.MoveContent -> {
                 cornerIndex = -1
                 listener.transformHandles()?.let { h ->
@@ -308,6 +332,13 @@ class CanvasView(
                 addLasso(x, y)
                 listener.onSelectionPreview(lasso.toFloatArray())
             }
+            PrimaryAction.EditGuides -> {
+                if (hypot(x - startX, y - startY) > touchSlop || guideMoved) {
+                    guideMoved = true
+                    listener.onGuideDrag(guideHandle, x, y)
+                    requestRender()
+                }
+            }
             PrimaryAction.MoveContent -> {
                 if (cornerIndex >= 0) listener.onTransformCorner(cornerIndex, x, y)
                 else listener.onTransformGesture(lastX, lastY, x, y, 1f, 0f)
@@ -346,11 +377,13 @@ class CanvasView(
         val i = ev.findPointerIndex(primaryPointerId)
         val x = if (i >= 0) ev.getX(i) else lastX
         val y = if (i >= 0) ev.getY(i) else lastY
+        assistTargets = null; assistPending.clear()
         when (action) {
             PrimaryAction.Draw -> {
                 removeCallbacks(holdCheck); hasHoldPending = false
                 if (snapped != null) { snapped = null; requestRender(); return }  // already replaced by the shape
                 if (i >= 0) sendSamples(ev, i, includeHistory = true)
+                endAssist()
                 addStrokePoint(x, y)
                 val auto = if (listener.quickShapeMode() == 2) QuickShape.fit(strokePts.toFloatArray(), strict = true) else null
                 if (auto != null) {
@@ -372,6 +405,7 @@ class CanvasView(
                 if (lasso.size >= 6) listener.onSelectionDone(lasso.toFloatArray())
             }
             PrimaryAction.MoveContent -> listener.onDocumentChanged()
+            PrimaryAction.EditGuides -> { listener.onGuideUp(x, y, guideMoved, guideHandle); guideMoved = false; requestRender() }
             PrimaryAction.Pick -> listener.onPick(x, y)
             PrimaryAction.Liquify -> { removeCallbacks(liquifyHold); listener.onViewChanged() }
             PrimaryAction.Fill -> if (hypot(x - startX, y - startY) < touchSlop * 2) listener.onFill(x, y)
@@ -388,6 +422,7 @@ class CanvasView(
             removeCallbacks(holdCheck); hasHoldPending = false; snapped = null
             return
         }
+        assistTargets = null; assistPending.clear()
         when (action) {
             PrimaryAction.Draw -> {
                 removeCallbacks(holdCheck); hasHoldPending = false
@@ -423,23 +458,9 @@ class CanvasView(
     /** Packs [x, y, pressure, tilt, orientation, time] for every historical sample. */
     private fun sendSamples(ev: MotionEvent, index: Int, includeHistory: Boolean) {
         val stylus = isStylus(ev, index)
-        var n = 0
-        fun flush() {
-            if (n > 0) engine.strokeAdd(samples, n)
-            n = 0
-        }
-        fun put(x: Float, y: Float, p: Float, tilt: Float, orient: Float, t: Long) {
-            val o = n * 6
-            samples[o] = x
-            samples[o + 1] = y
+        fun put(x: Float, y: Float, p: Float, tilt: Float, orient: Float, t: Long) =
             // Finger "pressure" is noise: -1 tells the engine to simulate it from speed.
-            samples[o + 2] = if (stylus) p.coerceIn(0f, 1f) else -1f
-            samples[o + 3] = tilt
-            samples[o + 4] = orient
-            samples[o + 5] = (t - primaryStart).toFloat()
-            n++
-            if (n == 64) flush()
-        }
+            emitSample(x, y, if (stylus) p.coerceIn(0f, 1f) else -1f, tilt, orient, (t - primaryStart).toFloat())
         if (includeHistory) {
             for (h in 0 until ev.historySize) {
                 put(
@@ -456,7 +477,82 @@ class CanvasView(
             ev.getAxisValue(MotionEvent.AXIS_TILT, index), ev.getAxisValue(MotionEvent.AXIS_ORIENTATION, index),
             ev.eventTime,
         )
-        flush()
+        flushSamples()
+    }
+
+    private var sampleCount = 0
+    private fun writeSample(x: Float, y: Float, p: Float, tilt: Float, orient: Float, t: Float) {
+        val o = sampleCount * 6
+        samples[o] = x; samples[o + 1] = y; samples[o + 2] = p
+        samples[o + 3] = tilt; samples[o + 4] = orient; samples[o + 5] = t
+        sampleCount++
+        if (sampleCount == 64) flushSamples()
+    }
+    private fun flushSamples() {
+        if (sampleCount > 0) engine.strokeAdd(samples, sampleCount)
+        sampleCount = 0
+    }
+
+    // ---- perspective drawing assist: once the stroke has a direction, it follows the
+    // nearest guide (a line toward a vanishing point, or vertical/horizontal).
+    private var assistTargets: FloatArray? = null
+    private var assistOx = 0f
+    private var assistOy = 0f
+    private var assistDx = 0f
+    private var assistDy = 0f
+    private var assistDecided = false
+    private val assistPending = ArrayList<FloatArray>()
+    private val assistDecideDist = 14f * context.resources.displayMetrics.density
+
+    private fun startAssist(x: Float, y: Float) {
+        assistTargets = listener.assistTargets()
+        assistOx = x; assistOy = y
+        assistDecided = false
+        assistPending.clear()
+    }
+
+    private fun emitSample(x: Float, y: Float, p: Float, tilt: Float, orient: Float, t: Float) {
+        val targets = assistTargets
+        if (targets == null) { writeSample(x, y, p, tilt, orient, t); return }
+        if (!assistDecided) {
+            assistPending.add(floatArrayOf(x, y, p, tilt, orient, t))
+            val mx = x - assistOx; val my = y - assistOy
+            val ml = hypot(mx, my)
+            if (ml < assistDecideDist) return
+            var best = -1f
+            var k = 0
+            while (k + 2 < targets.size) {
+                var dx = targets[k + 1]; var dy = targets[k + 2]
+                if (targets[k] == 0f) { dx -= assistOx; dy -= assistOy }  // toward the vanishing point
+                val dl = hypot(dx, dy)
+                if (dl > 1e-3f) {
+                    val score = kotlin.math.abs((mx * dx + my * dy) / (ml * dl))
+                    if (score > best) { best = score; assistDx = dx / dl; assistDy = dy / dl }
+                }
+                k += 3
+            }
+            if (best < 0f) { assistTargets = null; assistPending.forEach { writeSample(it[0], it[1], it[2], it[3], it[4], it[5]) }; assistPending.clear(); return }
+            assistDecided = true
+            for (q in assistPending) projectAndWrite(q[0], q[1], q[2], q[3], q[4], q[5])
+            assistPending.clear()
+            return
+        }
+        projectAndWrite(x, y, p, tilt, orient, t)
+    }
+
+    private fun projectAndWrite(x: Float, y: Float, p: Float, tilt: Float, orient: Float, t: Float) {
+        val d = (x - assistOx) * assistDx + (y - assistOy) * assistDy
+        writeSample(assistOx + assistDx * d, assistOy + assistDy * d, p, tilt, orient, t)
+    }
+
+    /** A short stroke that never got a direction is drawn as it was. */
+    private fun endAssist() {
+        if (assistPending.isNotEmpty()) {
+            assistPending.forEach { writeSample(it[0], it[1], it[2], it[3], it[4], it[5]) }
+            assistPending.clear()
+            flushSamples()
+        }
+        assistTargets = null
     }
 
     // ------------------------------------------------------------------ gestures
