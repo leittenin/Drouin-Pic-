@@ -1226,7 +1226,7 @@ Java_com_drouin_pic_engine_NativeEngine_nativeSetBrushTip(JNIEnv*, jobject, jlon
 JNIEXPORT jbyteArray JNICALL
 Java_com_drouin_pic_engine_NativeEngine_nativeReadAbr(JNIEnv* env, jobject, jbyteArray data) {
     const jsize n = env->GetArrayLength(data);
-    std::vector<uint8_t> in(size_t(n));
+    std::vector<uint8_t> in(static_cast<size_t>(n));
     env->GetByteArrayRegion(data, 0, n, reinterpret_cast<jbyte*>(in.data()));
     std::vector<AbrBrush> brushes;
     std::string err;
