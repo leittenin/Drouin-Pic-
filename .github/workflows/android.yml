@@ -45,6 +45,17 @@ jobs:
         with:
           name: DrouinPic-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Análise do código (lint)
+        continue-on-error: true
+        run: |
+          ./gradlew --no-daemon lintDebug -Dlint.baselines.continue=true || true
+          f=app/build/reports/lint-results-debug.txt
+          [ -f "$f" ] && grep -E "Error|Warning" "$f" | grep -vE "GradleDependency|NewerVersionAvailable|AndroidGradlePluginVersion|ObsoleteSdkInt|UnusedResources|IconLauncherShape|MonochromeLauncherIcon|Typos|SyntheticAccessor" | head -300 || echo "sem relatório"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lint
+          path: app/build/reports/lint-results-debug.*
       - name: Publicar em "apk-mais-recente"
         env:
           GH_TOKEN: ${{ github.token }}
