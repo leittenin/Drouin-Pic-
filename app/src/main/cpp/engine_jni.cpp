@@ -1120,9 +1120,9 @@ Java_com_drouin_pic_engine_NativeEngine_nativeGifBegin(JNIEnv* env, jobject, jlo
 }
 
 JNIEXPORT jboolean JNICALL
-Java_com_drouin_pic_engine_NativeEngine_nativeGifFrame(JNIEnv* env, jobject, jlong g, jintArray px, jint delayCs) {
+Java_com_drouin_pic_engine_NativeEngine_nativeGifFrame(JNIEnv* env, jobject, jlong g, jintArray px, jint delayCs, jboolean dither) {
     const auto rgba = argbToRgba(env, px);
-    return reinterpret_cast<GifWriter*>(g)->addFrame(rgba.data(), delayCs);
+    return reinterpret_cast<GifWriter*>(g)->addFrame(rgba.data(), delayCs, dither);
 }
 
 JNIEXPORT jboolean JNICALL

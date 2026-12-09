@@ -19,11 +19,14 @@ public:
     void buildPalette();
     // loops: 0 = forever, n = repeat n times, -1 = play once (no loop extension)
     bool begin(const std::string& path, int w, int h, int loops);
-    bool addFrame(const uint8_t* rgba, int delayCs);
+    // dither: ordered (Bayer 4x4) dithering, which smooths gradients and stays put from
+    // frame to frame (no shimmering), unlike error diffusion.
+    bool addFrame(const uint8_t* rgba, int delayCs, bool dither = false);
     bool end();
 
     const std::vector<uint8_t>& palette() const { return palette_; }  // rgb triplets
     uint8_t indexOf(uint8_t r, uint8_t g, uint8_t b) const { return lut_[((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)]; }
+    uint8_t indexOfDithered(int x, int y, uint8_t r, uint8_t g, uint8_t b) const;
 
 private:
     std::vector<uint32_t> hist_ = std::vector<uint32_t>(32768, 0);

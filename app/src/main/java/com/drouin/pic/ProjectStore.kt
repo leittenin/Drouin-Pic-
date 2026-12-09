@@ -34,6 +34,7 @@ class ProjectStore(val dir: File) {
     fun file(id: String) = File(dir, "$id.dpic")
     fun thumb(id: String) = File(dir, "$id.png")
     fun recDir(id: String) = File(dir, "$id.rec")
+    fun audioFile(id: String) = File(dir, "$id.audio")  // animation soundtrack (original file, any format)
 
     fun list(): List<ProjectMeta> = load().sortedByDescending { it.modified }
 
@@ -55,6 +56,7 @@ class ProjectStore(val dir: File) {
         if (file(id).exists()) file(id).copyTo(file(copy.id), overwrite = true)
         if (thumb(id).exists()) thumb(id).copyTo(thumb(copy.id), overwrite = true)
         if (recDir(id).exists()) runCatching { recDir(id).copyRecursively(recDir(copy.id), overwrite = true) }
+        if (audioFile(id).exists()) runCatching { audioFile(id).copyTo(audioFile(copy.id), overwrite = true) }
         save(load() + copy)
         return copy
     }
@@ -63,6 +65,7 @@ class ProjectStore(val dir: File) {
         file(id).delete()
         thumb(id).delete()
         recDir(id).deleteRecursively()
+        audioFile(id).delete()
         save(load().filter { it.id != id })
     }
 

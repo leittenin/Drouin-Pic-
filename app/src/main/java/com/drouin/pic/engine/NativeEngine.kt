@@ -72,7 +72,7 @@ internal object NativeEngine {
     external fun nativeGifCreate(): Long
     external fun nativeGifSample(gif: Long, px: IntArray, w: Int, h: Int)
     external fun nativeGifBegin(gif: Long, path: String, w: Int, h: Int, loops: Int): Boolean
-    external fun nativeGifFrame(gif: Long, px: IntArray, delayCs: Int): Boolean
+    external fun nativeGifFrame(gif: Long, px: IntArray, delayCs: Int, dither: Boolean): Boolean
     external fun nativeGifEnd(gif: Long): Boolean
     external fun nativeCaptureFrame(handle: Long, mode: Int, w: Int, h: Int, screenW: Int, screenH: Int): IntArray?
     external fun nativeSetBrushTaper(handle: Long, start: Float, end: Float, minSize: Float, fingerPressure: Float)

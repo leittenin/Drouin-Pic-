@@ -1212,6 +1212,28 @@ static void testGif() {
     frames.clear(); delays.clear(); pal.clear();
     CHECK(readGif(data, w, h, pal, frames, delays, loops));
     CHECK(!loops && frames.size() == 1);
+    // Dithered frames decode to the writer's dithered mapping.
+    GifWriter dg;
+    dg.addPaletteSample(src[0].data(), W, H);
+    CHECK(dg.begin("/tmp/drouin_dither.gif", W, H, 0));
+    CHECK(dg.addFrame(src[0].data(), 5, true));
+    CHECK(dg.end());
+    {
+        FILE* fd = std::fopen("/tmp/drouin_dither.gif", "rb");
+        std::vector<uint8_t> dd;
+        if (fd) { int c; while ((c = std::fgetc(fd)) != EOF) dd.push_back(uint8_t(c)); std::fclose(fd); }
+        int dw, dh; std::vector<uint8_t> dp; std::vector<std::vector<uint8_t>> df; std::vector<int> ddl; bool dl;
+        CHECK(readGif(dd, dw, dh, dp, df, ddl, dl) && df.size() == 1);
+        int dbad = 0, differs = 0;
+        for (int y = 0; df.size() == 1 && y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const uint8_t* q = &src[0][(size_t(y) * W + x) * 4];
+                if (df[0][size_t(y) * W + x] != dg.indexOfDithered(x, y, q[0], q[1], q[2])) ++dbad;
+                if (dg.indexOfDithered(x, y, q[0], q[1], q[2]) != dg.indexOf(q[0], q[1], q[2])) ++differs;
+            }
+        CHECK(dbad == 0);
+        CHECK(differs > 0);  // dithering actually changes pixels on a gradient
+    }
     bad = 0;
     for (size_t i = 0; frames.size() == 1 && i < size_t(400) * 300; ++i)
         if (frames[0][i] != big.indexOf(noise[i * 4], noise[i * 4 + 1], noise[i * 4 + 2])) ++bad;

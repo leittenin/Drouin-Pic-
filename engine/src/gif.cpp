@@ -118,11 +118,26 @@ bool GifWriter::begin(const std::string& path, int w, int h, int loops) {
     return ok_;
 }
 
-bool GifWriter::addFrame(const uint8_t* rgba, int delayCs) {
+uint8_t GifWriter::indexOfDithered(int x, int y, uint8_t r, uint8_t g, uint8_t b) const {
+    static const int kBayer[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
+    const int t = (kBayer[(y & 3) * 4 + (x & 3)] - 8) * 2;  // -16..14
+    auto c = [t](int v) { return uint8_t(std::clamp(v + t, 0, 255)); };
+    return indexOf(c(r), c(g), c(b));
+}
+
+bool GifWriter::addFrame(const uint8_t* rgba, int delayCs, bool dither) {
     if (!f_ || !ok_) return false;
     const size_t n = size_t(w_) * h_;
     std::vector<uint8_t> idx(n);
-    for (size_t i = 0; i < n; ++i) idx[i] = indexOf(rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]);
+    if (dither) {
+        for (int y = 0; y < h_; ++y)
+            for (int x = 0; x < w_; ++x) {
+                const size_t i = size_t(y) * w_ + x;
+                idx[i] = indexOfDithered(x, y, rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]);
+            }
+    } else {
+        for (size_t i = 0; i < n; ++i) idx[i] = indexOf(rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]);
+    }
     // Only the rectangle that changed since the previous frame (the rest stays).
     int x0 = 0, y0 = 0, x1 = w_ - 1, y1 = h_ - 1;
     if (prev_.size() == n) {

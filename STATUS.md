@@ -2,6 +2,14 @@
 
 Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
+## 0.8.1 — Animação: som, arrastar quadros, GIF suave
+
+- Arrastar quadros na linha do tempo: segurar e arrastar para o lado; os outros abrem espaço
+- Som na animação: importar MP3/M4A/WAV/OGG/FLAC (o que o aparelho decodifica), escolher onde começa, silenciar, trocar, remover; toca sincronizado na reprodução (recomeça a cada volta) e entra no MP4 (convertido para AAC, repetido a cada volta do loop). Fica guardado junto ao projeto (não vai dentro do .dpic exportado)
+- GIF: opção "suavizar degradês" com pontilhado ordenado (não tremula entre quadros); testado no motor
+- Aviso de memória por quadro e alerta para telas grandes demais para animar
+- Motor: 467 verificações
+
 ## 0.8.0 — Animação
 
 - Modo animação no estilo "assistente de animação": cada camada ou grupo do topo da lista é um quadro (o de baixo é o primeiro); só o quadro atual aparece

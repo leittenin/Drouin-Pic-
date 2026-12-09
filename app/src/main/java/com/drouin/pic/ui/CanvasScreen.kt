@@ -50,6 +50,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -886,6 +889,9 @@ private fun AnimTimeline(vm: CanvasViewModel, panel: Panel, setPanel: (Panel) ->
     val thumbs by vm.thumbnails.collectAsState()
     val scroll = rememberScrollState()
     val density = androidx.compose.ui.platform.LocalDensity.current
+    var dragFrom by remember { mutableStateOf<Int?>(null) }
+    val hostView = androidx.compose.ui.platform.LocalView.current
+    var dragDx by remember { mutableStateOf(0f) }
     LaunchedEffect(current, frames.size) {
         val cell = with(density) { 60.dp.toPx() }
         val target = (current * cell - scroll.viewportSize / 2f + cell / 2f).roundToInt().coerceIn(0, scroll.maxValue.coerceAtLeast(0))
@@ -902,17 +908,47 @@ private fun AnimTimeline(vm: CanvasViewModel, panel: Panel, setPanel: (Panel) ->
         ) { GlyphIcon(if (playing) Glyph.Pause else Glyph.Play, if (playing) Dp.OnAccent else Dp.Accent) }
         Spacer(Modifier.width(6.dp))
         Row(Modifier.weight(1f).horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            val cellPx = with(density) { 60.dp.toPx() }  // 56 dp cell + 4 dp gap
+            // Hold a frame and drag it sideways to move it; the others make room.
+            val dragTarget = dragFrom?.let { from -> (from + (dragDx / cellPx).roundToInt()).coerceIn(0, frames.size - 1) }
             frames.forEach { f ->
                 val sel = f.index == current
+                val dragged = dragFrom == f.index
+                val shift = when {
+                    dragFrom == null || dragged || dragTarget == null -> 0f
+                    f.index in (dragFrom!! + 1)..dragTarget -> -cellPx
+                    f.index in dragTarget until dragFrom!! -> cellPx
+                    else -> 0f
+                }
                 Column(
-                    Modifier.width(56.dp).pressable(pressedScale = 0.94f, onClick = {
-                        if (sel && !playing) setPanel(if (panel == Panel.AnimFrame) Panel.None else Panel.AnimFrame) else vm.selectFrame(f.index)
-                    }),
+                    Modifier.width(56.dp)
+                        .zIndex(if (dragged) 1f else 0f)
+                        .graphicsLayer {
+                            translationX = if (dragged) dragDx else shift
+                            val k = if (dragged) 1.1f else 1f
+                            scaleX = k; scaleY = k
+                        }
+                        .pointerInput(f.index, frames.size, playing) {
+                            if (playing) return@pointerInput
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { dragFrom = f.index; dragDx = 0f; Haptics.tick(hostView) },
+                                onDrag = { ch, d -> ch.consume(); dragDx += d.x },
+                                onDragEnd = {
+                                    val to = (f.index + (dragDx / cellPx).roundToInt()).coerceIn(0, frames.size - 1)
+                                    dragFrom = null; dragDx = 0f
+                                    if (to != f.index) vm.moveFrame(f.index, to)
+                                },
+                                onDragCancel = { dragFrom = null; dragDx = 0f },
+                            )
+                        }
+                        .pressable(pressedScale = 0.94f, onClick = {
+                            if (sel && !playing) setPanel(if (panel == Panel.AnimFrame) Panel.None else Panel.AnimFrame) else vm.selectFrame(f.index)
+                        }),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(
                         Modifier.size(56.dp, 42.dp).clip(RoundedCornerShape(8.dp)).background(Color.White)
-                            .border(if (sel) 2.dp else 1.dp, if (sel) Dp.Accent else Dp.Hairline, RoundedCornerShape(8.dp)),
+                            .border(if (sel || dragged) 2.dp else 1.dp, if (sel || dragged) Dp.Accent else Dp.Hairline, RoundedCornerShape(8.dp)),
                         contentAlignment = Alignment.Center,
                     ) {
                         thumbs[f.id]?.let { androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize().padding(2.dp)) }
@@ -982,12 +1018,30 @@ private fun AnimSettingsPanel(vm: CanvasViewModel) {
         }
         ToggleRow("Primeiro quadro é o fundo", a.background) { on -> vm.updateAnimation { it.copy(background = on) } }
         ToggleRow("Último quadro fica na frente", a.foreground) { on -> vm.updateAnimation { it.copy(foreground = on) } }
+        SectionLabel("Som")
+        val audioMs by vm.audioDurationMs.collectAsState()
+        val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.importAudio(uri) }
+        if (a.audioName.isEmpty()) {
+            SmallButton("Adicionar som (MP3, M4A, WAV, OGG…)", Modifier.fillMaxWidth()) { audioPicker.launch(arrayOf("audio/*")) }
+        } else {
+            BasicText("${a.audioName}" + if (audioMs > 0) " · %d:%02d".format(audioMs / 60000, (audioMs / 1000) % 60) else "", style = Dp.label, maxLines = 1, modifier = Modifier.padding(start = 4.dp))
+            if (audioMs > 0) PillSlider("Começar o som em", a.audioOffsetMs.toFloat() / audioMs, "%.1f s".format(a.audioOffsetMs / 1000f),
+                { v -> vm.updateAnimation { it.copy(audioOffsetMs = (v * audioMs).roundToInt()) } })
+            ToggleRow("Silenciar", a.audioMuted) { on -> vm.updateAnimation { it.copy(audioMuted = on) } }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallButton("Trocar som", Modifier.weight(1f)) { audioPicker.launch(arrayOf("audio/*")) }
+                SmallButton("Remover som", Modifier.weight(1f)) { vm.removeAudio() }
+            }
+        }
+        BasicText("O som toca junto ao reproduzir (recomeça a cada volta) e entra no vídeo MP4. GIF não tem som.", style = Dp.small)
         SectionLabel("Exportar")
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             CanvasViewModel.AnimExport.entries.forEach { f -> Chip(f.label, selected = f == exportFmt) { exportFmt = f } }
         }
-        if (exportFmt == CanvasViewModel.AnimExport.GIF)
+        if (exportFmt == CanvasViewModel.AnimExport.GIF) {
             Segmented(listOf("480 px", "720 px", "1080 px"), when (gifSize) { 480 -> 0; 1080 -> 2; else -> 1 }, { gifSize = listOf(480, 720, 1080)[it] }, Modifier.fillMaxWidth())
+            ToggleRow("Suavizar degradês (pontilhado)", a.gifDither) { on -> vm.updateAnimation { it.copy(gifDither = on) } }
+        }
         BasicText(
             when (exportFmt) {
                 CanvasViewModel.AnimExport.GIF -> "Repete sozinho em qualquer lugar (redes, mensagens). Até 256 cores."
@@ -996,5 +1050,15 @@ private fun AnimSettingsPanel(vm: CanvasViewModel) {
             }, style = Dp.small,
         )
         SmallButton("Exportar animação", Modifier.fillMaxWidth(), accent = true) { launcher.launch(vm.animationFileName(exportFmt)) }
+        // Memory: every filled frame keeps full-size pixels in RAM.
+        val st by vm.state.collectAsState()
+        val frameCount = vm.frames.collectAsState().value.size
+        val perFrameMb = st.canvasWidth.toLong() * st.canvasHeight * 4 / (1024f * 1024f)
+        val heavy = perFrameMb > 30f || perFrameMb * frameCount > 1200f
+        BasicText(
+            "Cada quadro todo pintado ocupa até %.0f MB de memória (traços finos ocupam bem menos).".format(perFrameMb) +
+                if (heavy) " Esta tela é grande para animar: para muitos quadros, prefira até Full HD (1920×1080)." else "",
+            style = Dp.small.copy(color = if (heavy) Dp.Danger else Dp.TextMuted),
+        )
     }
 }

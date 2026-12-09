@@ -25,6 +25,7 @@ import com.drouin.pic.engine.SelectMode
 import com.drouin.pic.engine.SymmetryMode
 import com.drouin.pic.engine.ViewAction
 import com.drouin.pic.rec.ProcessRecorder
+import com.drouin.pic.rec.AudioMux
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -275,6 +276,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     fun closeProject() {
         val e = _engine.value ?: return
         stopPlayback()
+        releasePlayer()
         viewModelScope.launch(NonCancellable) {
             commitSessions()
             stopRecorder()
@@ -972,6 +974,10 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         val background: Boolean = false,
         val foreground: Boolean = false,
         val holds: Map<Int, Int> = emptyMap(),   // frame item id -> how many frames it lasts
+        val audioName: String = "",              // soundtrack (file kept next to the project)
+        val audioOffsetMs: Int = 0,              // where in the sound the animation starts
+        val audioMuted: Boolean = false,
+        val gifDither: Boolean = false,
     )
     data class FrameInfo(val index: Int, val id: Int, val name: String, val isGroup: Boolean, val hold: Int)
 
@@ -1013,13 +1019,94 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                 background = o.optBoolean("background"),
                 foreground = o.optBoolean("foreground"),
                 holds = holds,
+                audioName = o.optString("audioName", ""),
+                audioOffsetMs = o.optInt("audioOffsetMs", 0).coerceAtLeast(0),
+                audioMuted = o.optBoolean("audioMuted"),
+                gifDither = o.optBoolean("gifDither"),
             )
         }.getOrDefault(AnimSettings())
-        anim.value = a
+        val p = _project.value
+        anim.value = if (a.audioName.isNotEmpty() && (p == null || !store.audioFile(p.id).exists())) a.copy(audioName = "") else a
         playing.value = false
         playFrame = -1
         pushAnimation(e)
+        refreshAudioDuration()
     }
+
+    // ---- soundtrack
+    private var player: android.media.MediaPlayer? = null
+    private val _audioDurationMs = MutableStateFlow(0)
+    val audioDurationMs: StateFlow<Int> = _audioDurationMs
+
+    private fun audioFile(): File? = _project.value?.let { store.audioFile(it.id) }?.takeIf { it.exists() && anim.value.audioName.isNotEmpty() }
+
+    private fun refreshAudioDuration() {
+        val f = audioFile()
+        viewModelScope.launch(Dispatchers.IO) {
+            _audioDurationMs.value = if (f == null) 0 else runCatching {
+                val r = android.media.MediaMetadataRetriever()
+                try { r.setDataSource(f.absolutePath); r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toInt() ?: 0 } finally { r.release() }
+            }.getOrDefault(0)
+        }
+    }
+
+    fun importAudio(uri: Uri) {
+        val p = _project.value ?: return
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val name = runCatching {
+                app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull() ?: "Som"
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dst = store.audioFile(p.id)
+                    val tmp = File(dst.parentFile, dst.name + ".tmp")
+                    app.contentResolver.openInputStream(uri)!!.use { i -> tmp.outputStream().use { i.copyTo(it) } }
+                    // Must be something the phone can decode.
+                    val ex = android.media.MediaExtractor()
+                    val hasAudio = try {
+                        ex.setDataSource(tmp.absolutePath)
+                        (0 until ex.trackCount).any { ex.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
+                    } finally { ex.release() }
+                    if (!hasAudio) { tmp.delete(); error("sem áudio") }
+                    if (!tmp.renameTo(dst)) { tmp.copyTo(dst, overwrite = true); tmp.delete() }
+                }.isSuccess
+            }
+            if (!ok) { showMessage("Esse arquivo não tem um som que o aparelho consiga ler."); return@launch }
+            releasePlayer()
+            updateAnimation { it.copy(audioName = name.take(80), audioOffsetMs = 0) }
+            refreshAudioDuration()
+            showToast("Som adicionado")
+        }
+    }
+
+    fun removeAudio() {
+        val p = _project.value ?: return
+        releasePlayer()
+        store.audioFile(p.id).delete()
+        updateAnimation { it.copy(audioName = "", audioOffsetMs = 0) }
+        _audioDurationMs.value = 0
+    }
+
+    private fun releasePlayer() { runCatching { player?.release() }; player = null }
+
+    /** Starts the sound at the position matching `atMs` of the animation pass. */
+    private fun playAudioAt(atMs: Long) {
+        val a = anim.value
+        val f = audioFile() ?: return
+        if (a.audioMuted) return
+        val pos = a.audioOffsetMs + atMs
+        if (_audioDurationMs.value in 1..pos) { player?.pause(); return }
+        runCatching {
+            val mp = player ?: android.media.MediaPlayer().also { it.setDataSource(f.absolutePath); it.prepare(); player = it }
+            mp.seekTo(pos.toInt())
+            mp.start()
+        }
+    }
+
+    private fun pauseAudio() { runCatching { if (player?.isPlaying == true) player?.pause() } }
 
     private fun pushAnimation(e: Engine? = _engine.value) {
         val a = anim.value
@@ -1039,6 +1126,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             put("onionCount", a.onionCount); put("onionOpacity", a.onionOpacity.toDouble()); put("onionTint", a.onionTint)
             put("background", a.background); put("foreground", a.foreground)
             put("holds", org.json.JSONObject().apply { a.holds.forEach { (id, n) -> if (n > 1) put(id.toString(), n) } })
+            put("audioName", a.audioName); put("audioOffsetMs", a.audioOffsetMs); put("audioMuted", a.audioMuted)
+            put("gifDither", a.gifDither)
         })
         e.meta = root.toString()
         markDirty()
@@ -1117,6 +1206,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                 // first pass starts from the selected frame
                 val from = if (first) order.indexOf(start).coerceAtLeast(0) else 0
                 first = false
+                // the sound restarts with every pass (so a loop stays in sync)
+                playAudioAt((0 until from).sumOf { 1000L * (frames.getOrNull(order[it])?.hold ?: 1) / a.fps.coerceAtLeast(1) })
                 for (k in from until order.size) {
                     val f = order[k]
                     playFrame = f
@@ -1134,6 +1225,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         if (!playing.value && playJob == null) return
         playJob?.cancel()
         playJob = null
+        pauseAudio()
         playing.value = false
         playFrame = -1
         pushAnimation()
@@ -1187,7 +1279,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                                 _busy.value = "Gravando GIF… ${k + 1}/${order.size}"
                                 val px = grab(f) ?: run { ok = false; null } ?: break
                                 val cs = ((100f * frames[f].hold / a.fps).roundToInt()).coerceAtLeast(2)
-                                ok = withContext(Dispatchers.Default) { NativeEngine.nativeGifFrame(gif, px, cs) }
+                                ok = withContext(Dispatchers.Default) { NativeEngine.nativeGifFrame(gif, px, cs, a.gifDither) }
                             }
                         } finally {
                             ok = withContext(Dispatchers.IO) { NativeEngine.nativeGifEnd(gif) } && ok
@@ -1220,7 +1312,20 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                                 }
                             }.isSuccess
                         }
-                        if (ok) copyTo(tmp, uri) else "Não foi possível montar o vídeo neste aparelho."
+                        if (!ok) "Não foi possível montar o vídeo neste aparelho."
+                        else {
+                            val snd = audioFile()
+                            if (snd == null || a.audioMuted) copyTo(tmp, uri)
+                            else {
+                                _busy.value = "Juntando o som…"
+                                val withSound = File(app.cacheDir, "anim-export-som.mp4")
+                                val err = withContext(Dispatchers.IO) {
+                                    AudioMux.addSoundtrack(tmp, snd, a.audioOffsetMs * 1000L, passMs.coerceAtLeast(1) * 1000L, withSound)
+                                }
+                                if (err == null) { tmp.delete(); copyTo(withSound, uri) }
+                                else { withSound.delete(); copyTo(tmp, uri) ?: "Vídeo exportado sem som: ${err.lowercase()}" }
+                            }
+                        }
                     }
                     AnimExport.PNG -> {
                         val ok = withContext(Dispatchers.IO) {
