@@ -50,7 +50,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
@@ -892,6 +896,28 @@ private fun AnimTimeline(vm: CanvasViewModel, panel: Panel, setPanel: (Panel) ->
     var dragFrom by remember { mutableStateOf<Int?>(null) }
     val hostView = androidx.compose.ui.platform.LocalView.current
     var dragDx by remember { mutableStateOf(0f) }
+    // Drag in the strip's own coordinates (they don't move when it scrolls).
+    var dragStartX by remember { mutableStateOf(0f) }
+    var dragStartScroll by remember { mutableStateOf(0) }
+    var dragX by remember { mutableStateOf(0f) }
+    var stripW by remember { mutableStateOf(0) }
+    // Near either edge while dragging, the strip scrolls by itself (faster closer to the edge).
+    LaunchedEffect(dragFrom) {
+        if (dragFrom == null) return@LaunchedEffect
+        val edge = with(density) { 56.dp.toPx() }
+        while (true) {
+            val speed = when {
+                dragX < edge -> -(edge - dragX) / edge * 22f
+                dragX > stripW - edge -> (dragX - (stripW - edge)) / edge * 22f
+                else -> 0f
+            }
+            if (speed != 0f) {
+                scroll.scrollBy(speed)
+                dragDx = dragX + scroll.value - dragStartX - dragStartScroll
+            }
+            delay(16)
+        }
+    }
     LaunchedEffect(current, frames.size) {
         val cell = with(density) { 60.dp.toPx() }
         val target = (current * cell - scroll.viewportSize / 2f + cell / 2f).roundToInt().coerceIn(0, scroll.maxValue.coerceAtLeast(0))
@@ -907,8 +933,51 @@ private fun AnimTimeline(vm: CanvasViewModel, panel: Panel, setPanel: (Panel) ->
             contentAlignment = Alignment.Center,
         ) { GlyphIcon(if (playing) Glyph.Pause else Glyph.Play, if (playing) Dp.OnAccent else Dp.Accent) }
         Spacer(Modifier.width(6.dp))
-        Row(Modifier.weight(1f).horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            val cellPx = with(density) { 60.dp.toPx() }  // 56 dp cell + 4 dp gap
+        val cellPx = with(density) { 60.dp.toPx() }  // 56 dp cell + 4 dp gap
+        Row(
+            Modifier.weight(1f)
+                .onSizeChanged { stripW = it.width }
+                // Hold a frame, then drag it sideways. Before the hold completes nothing is
+                // consumed, so taps and normal scrolling work as usual; after it, every
+                // move goes to the drag (Initial pass) and the strip doesn't scroll under it.
+                .pointerInput(frames.size, playing) {
+                    if (playing) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val early = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                            while (true) {
+                                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                val c = ev.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
+                                if (!c.pressed || (c.position - down.position).getDistance() > viewConfiguration.touchSlop) return@withTimeoutOrNull true
+                            }
+                            true
+                        }
+                        if (early != null) return@awaitEachGesture
+                        val idx = ((down.position.x + scroll.value) / cellPx).toInt()
+                        if (idx !in frames.indices) return@awaitEachGesture
+                        dragStartX = down.position.x
+                        dragStartScroll = scroll.value
+                        dragX = down.position.x
+                        dragDx = 0f
+                        dragFrom = idx
+                        Haptics.tick(hostView)
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            c.consume()
+                            if (!c.pressed) break
+                            dragX = c.position.x
+                            dragDx = dragX + scroll.value - dragStartX - dragStartScroll
+                        }
+                        val to = (idx + (dragDx / cellPx).roundToInt()).coerceIn(0, frames.size - 1)
+                        dragFrom = null
+                        dragDx = 0f
+                        if (to != idx) vm.moveFrame(idx, to)
+                    }
+                }
+                .horizontalScroll(scroll),
+            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
             // Hold a frame and drag it sideways to move it; the others make room.
             val dragTarget = dragFrom?.let { from -> (from + (dragDx / cellPx).roundToInt()).coerceIn(0, frames.size - 1) }
             frames.forEach { f ->
@@ -927,19 +996,6 @@ private fun AnimTimeline(vm: CanvasViewModel, panel: Panel, setPanel: (Panel) ->
                             translationX = if (dragged) dragDx else shift
                             val k = if (dragged) 1.1f else 1f
                             scaleX = k; scaleY = k
-                        }
-                        .pointerInput(f.index, frames.size, playing) {
-                            if (playing) return@pointerInput
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = { dragFrom = f.index; dragDx = 0f; Haptics.tick(hostView) },
-                                onDrag = { ch, d -> ch.consume(); dragDx += d.x },
-                                onDragEnd = {
-                                    val to = (f.index + (dragDx / cellPx).roundToInt()).coerceIn(0, frames.size - 1)
-                                    dragFrom = null; dragDx = 0f
-                                    if (to != f.index) vm.moveFrame(f.index, to)
-                                },
-                                onDragCancel = { dragFrom = null; dragDx = 0f },
-                            )
                         }
                         .pressable(pressedScale = 0.94f, onClick = {
                             if (sel && !playing) setPanel(if (panel == Panel.AnimFrame) Panel.None else Panel.AnimFrame) else vm.selectFrame(f.index)

@@ -1055,6 +1055,42 @@ Java_com_drouin_pic_engine_NativeEngine_nativeSetMeta(JNIEnv* env, jobject, jlon
     c->doc->setMeta(m);
 }
 
+JNIEXPORT void JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeSetAudio(JNIEnv* env, jobject, jlong h, jbyteArray bytes) {
+    auto* c = ctx(h);
+    std::vector<uint8_t> v;
+    if (bytes) {
+        v.resize(size_t(env->GetArrayLength(bytes)));
+        env->GetByteArrayRegion(bytes, 0, jsize(v.size()), reinterpret_cast<jbyte*>(v.data()));
+    }
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    c->doc->setAudio(std::move(v));
+}
+
+// Size of the embedded soundtrack, then its bytes on request (it can be large).
+JNIEXPORT jint JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeAudioSize(JNIEnv*, jobject, jlong h) {
+    auto* c = ctx(h);
+    std::lock_guard<std::mutex> lock(c->docMutex);
+    auto a = c->doc->audio();
+    return a ? jint(a->size()) : 0;
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeGetAudio(JNIEnv* env, jobject, jlong h) {
+    auto* c = ctx(h);
+    std::shared_ptr<const std::vector<uint8_t>> a;
+    {
+        std::lock_guard<std::mutex> lock(c->docMutex);
+        a = c->doc->audio();
+    }
+    if (!a) return nullptr;
+    jbyteArray out = env->NewByteArray(jsize(a->size()));
+    if (!out) return nullptr;
+    env->SetByteArrayRegion(out, 0, jsize(a->size()), reinterpret_cast<const jbyte*>(a->data()));
+    return out;
+}
+
 // One animation frame rendered by the GPU (GL thread only), whole canvas fitted to w x h,
 // without onion skins. ARGB ints or null.
 JNIEXPORT jintArray JNICALL

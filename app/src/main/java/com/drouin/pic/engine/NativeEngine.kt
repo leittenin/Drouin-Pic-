@@ -68,6 +68,9 @@ internal object NativeEngine {
     external fun nativeCurrentFrame(handle: Long): Int
     external fun nativeGetMeta(handle: Long): ByteArray
     external fun nativeSetMeta(handle: Long, meta: ByteArray)
+    external fun nativeSetAudio(handle: Long, bytes: ByteArray?)
+    external fun nativeAudioSize(handle: Long): Int
+    external fun nativeGetAudio(handle: Long): ByteArray?
     external fun nativeCaptureAnimFrame(handle: Long, frame: Int, w: Int, h: Int): IntArray?
     external fun nativeGifCreate(): Long
     external fun nativeGifSample(gif: Long, px: IntArray, w: Int, h: Int)
@@ -208,6 +211,10 @@ class Engine private constructor(private val handle: Long) {
     var meta: String
         get() = String(NativeEngine.nativeGetMeta(handle), Charsets.UTF_8)
         set(v) = NativeEngine.nativeSetMeta(handle, v.toByteArray(Charsets.UTF_8))
+    /** Soundtrack stored inside the project file (original audio file bytes). */
+    fun setAudio(bytes: ByteArray?) = NativeEngine.nativeSetAudio(handle, bytes)
+    fun audioSize(): Int = NativeEngine.nativeAudioSize(handle)
+    fun audio(): ByteArray? = NativeEngine.nativeGetAudio(handle)
     /** GL thread only. */
     fun captureAnimFrame(frame: Int, w: Int, h: Int): IntArray? = NativeEngine.nativeCaptureAnimFrame(handle, frame, w, h)
 

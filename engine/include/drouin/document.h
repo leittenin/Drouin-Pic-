@@ -146,6 +146,7 @@ struct DocumentSnapshot {
     std::vector<LayerData> layers;
     uint32_t activeLayerId = 0;
     std::string meta;  // app data saved with the file (e.g. animation settings, JSON)
+    std::shared_ptr<const std::vector<uint8_t>> audio;  // soundtrack file bytes (any format), may be null
 };
 
 class Document {
@@ -304,6 +305,12 @@ public:
     // Opaque app data stored in the file.
     const std::string& meta() const { return meta_; }
     void setMeta(const std::string& m) { meta_ = m; }
+    // Animation soundtrack: the original audio file, kept inside the project file.
+    // Shared and immutable, so saving never copies it.
+    std::shared_ptr<const std::vector<uint8_t>> audio() const { return audio_; }
+    void setAudio(std::vector<uint8_t> bytes) {
+        audio_ = bytes.empty() ? nullptr : std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+    }
 
 private:
     struct StrokeState;
@@ -383,6 +390,7 @@ private:
     uint32_t layoutGen_ = 1;     // bumped by every history step (layer order may have changed)
     Animation anim_;
     std::string meta_;
+    std::shared_ptr<const std::vector<uint8_t>> audio_;
     // Cached top-level visibility for the CPU compositor in animation mode.
     mutable std::vector<uint8_t> animShow_;
     mutable uint64_t animShowKey_ = 0;

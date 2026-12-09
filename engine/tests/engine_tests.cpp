@@ -1089,6 +1089,17 @@ static void testAnimation() {
     CHECK(saveDocument(doc.snapshot(), path, &err));
     auto back = loadDocument(path, &err);
     CHECK(back && back->meta() == doc.meta() && back->frameCount() == 3);
+    // The soundtrack travels inside the file, byte for byte.
+    std::vector<uint8_t> snd(300000);
+    for (size_t i = 0; i < snd.size(); ++i) snd[i] = uint8_t((i * 31 + 7) & 255);
+    doc.setAudio(snd);
+    CHECK(saveDocument(doc.snapshot(), path, &err));
+    auto withSound = loadDocument(path, &err);
+    CHECK(withSound && withSound->audio() && *withSound->audio() == snd);
+    doc.setAudio({});
+    CHECK(saveDocument(doc.snapshot(), path, &err));
+    auto noSound = loadDocument(path, &err);
+    CHECK(noSound && !noSound->audio());
 }
 
 // Minimal GIF reader (same rules as common decoders) to check the writer.

@@ -2,6 +2,12 @@
 
 Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
+## 0.8.2 — Som dentro do projeto e arrasto com rolagem
+
+- O som da animação agora fica dentro do arquivo .dpic (bloco AUDI, até 40 MB): vai junto ao exportar/importar o projeto, duplicar e fazer backup; o arquivo ao lado do projeto virou só uma cópia para tocar, recriada sozinha. Projetos da 0.8.1 com som são migrados ao abrir
+- Arrastar quadros refeito: o gesto fica na faixa inteira (não em cada quadro), então não briga com a rolagem nem com o toque; perto das bordas a faixa rola sozinha (mais rápido quanto mais perto), dá para levar um quadro do início ao fim num só arrasto
+- Motor: 471 verificações (nova: som salvo e lido byte a byte, e removido)
+
 ## 0.8.1 — Animação: som, arrastar quadros, GIF suave
 
 - Arrastar quadros na linha do tempo: segurar e arrastar para o lado; os outros abrem espaço

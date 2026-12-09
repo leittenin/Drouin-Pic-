@@ -1026,7 +1026,23 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             )
         }.getOrDefault(AnimSettings())
         val p = _project.value
-        anim.value = if (a.audioName.isNotEmpty() && (p == null || !store.audioFile(p.id).exists())) a.copy(audioName = "") else a
+        anim.value = a
+        // The project file holds the sound; the file next to it is only a copy the
+        // player can open. Rebuild that copy, or (projects from 0.8.1) move the old
+        // file into the project.
+        if (p != null) {
+            val side = store.audioFile(p.id)
+            val embedded = e.audioSize()
+            when {
+                embedded > 0 && (!side.exists() || side.length() != embedded.toLong()) ->
+                    runCatching { e.audio()?.let { side.writeBytes(it) } }
+                embedded == 0 && side.exists() && a.audioName.isNotEmpty() ->
+                    if (side.length() <= MAX_AUDIO_BYTES) runCatching { e.setAudio(side.readBytes()); markDirty() }
+                embedded == 0 && side.exists() -> side.delete()
+            }
+            if (a.audioName.isNotEmpty() && e.audioSize() == 0) anim.value = a.copy(audioName = "")
+            if (a.audioName.isEmpty() && e.audioSize() > 0) anim.value = a.copy(audioName = "Som")
+        }
         playing.value = false
         playFrame = -1
         pushAnimation(e)
@@ -1071,10 +1087,13 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                         (0 until ex.trackCount).any { ex.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
                     } finally { ex.release() }
                     if (!hasAudio) { tmp.delete(); error("sem áudio") }
+                    if (tmp.length() > MAX_AUDIO_BYTES) { tmp.delete(); error("grande") }
                     if (!tmp.renameTo(dst)) { tmp.copyTo(dst, overwrite = true); tmp.delete() }
-                }.isSuccess
+                    _engine.value?.setAudio(dst.readBytes())  // goes inside the project file
+                }.fold({ "" }, { it.message ?: "erro" })
             }
-            if (!ok) { showMessage("Esse arquivo não tem um som que o aparelho consiga ler."); return@launch }
+            if (ok == "grande") { showMessage("Som grande demais (máximo de ${MAX_AUDIO_BYTES / (1024 * 1024)} MB). Use um trecho menor ou MP3."); return@launch }
+            if (ok.isNotEmpty()) { showMessage("Esse arquivo não tem um som que o aparelho consiga ler."); return@launch }
             releasePlayer()
             updateAnimation { it.copy(audioName = name.take(80), audioOffsetMs = 0) }
             refreshAudioDuration()
@@ -1086,6 +1105,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         val p = _project.value ?: return
         releasePlayer()
         store.audioFile(p.id).delete()
+        _engine.value?.setAudio(null)
         updateAnimation { it.copy(audioName = "", audioOffsetMs = 0) }
         _audioDurationMs.value = 0
     }
@@ -1575,6 +1595,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
+        const val MAX_AUDIO_BYTES = 40L * 1024 * 1024  // soundtrack kept inside the project file
         const val PREVIEW_W = 240
         const val LIVE_W = 256
         const val PREVIEW_H = 72

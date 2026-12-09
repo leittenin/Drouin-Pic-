@@ -85,6 +85,7 @@ bool saveDocument(const DocumentSnapshot& s, const std::string& path, std::strin
             }
         }
     }
+    if (s.audio && !s.audio->empty()) ok = ok && writeChunk(f, "AUDI", *s.audio);
     if (!s.meta.empty())
         ok = ok && writeChunk(f, "META", std::vector<uint8_t>(s.meta.begin(), s.meta.end()));
     ok = ok && writeChunk(f, "IEND", {});
@@ -171,6 +172,8 @@ std::unique_ptr<Document> loadDocument(const std::string& path, std::string* err
             }
             for (auto& ld : snap.layers)
                 if (ld.id == lid) { (isMask ? ld.mask : ld.tiles).emplace_back(k, std::move(tile)); break; }
+        } else if (!std::memcmp(type, "AUDI", 4)) {
+            snap.audio = std::make_shared<const std::vector<uint8_t>>(payload, payload + len);
         } else if (!std::memcmp(type, "META", 4)) {
             snap.meta.assign((const char*)payload, len);
         } else if (!std::memcmp(type, "IEND", 4)) {

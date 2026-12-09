@@ -603,6 +603,7 @@ DocumentSnapshot Document::snapshot() const {
     s.background = background_;
     s.activeLayerId = activeLayerId();
     s.meta = meta_;
+    s.audio = audio_;
     // While transforming, save the state from before the transform began.
     std::vector<const Layer*> src;
     const DocState* frozen = xform_ ? xform_->before.get() : liquifyBefore();
@@ -669,6 +670,7 @@ std::unique_ptr<Document> Document::fromSnapshot(const DocumentSnapshot& s) {
     }
     if (doc->layers_.empty()) doc->addLayer("Camada 1");
     doc->meta_ = s.meta;
+    doc->audio_ = s.audio;
     doc->nextLayerId_ = maxId + 1;
     doc->markAllDirty();
     return doc;
