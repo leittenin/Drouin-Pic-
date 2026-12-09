@@ -26,6 +26,7 @@ add_library(drouin_engine STATIC
     src/fileio.cpp
     src/anim.cpp
     src/gif.cpp
+    src/shapefit.cpp
 )
 target_include_directories(drouin_engine PUBLIC include)
 target_link_libraries(drouin_engine PUBLIC ZLIB::ZLIB)

@@ -72,6 +72,7 @@ internal object NativeEngine {
     external fun nativeAudioSize(handle: Long): Int
     external fun nativeGetAudio(handle: Long): ByteArray?
     external fun nativeCaptureAnimFrame(handle: Long, frame: Int, w: Int, h: Int): IntArray?
+    external fun nativeFitShape(points: FloatArray, strict: Boolean): FloatArray?
     external fun nativeGifCreate(): Long
     external fun nativeGifSample(gif: Long, px: IntArray, w: Int, h: Int)
     external fun nativeGifBegin(gif: Long, path: String, w: Int, h: Int, loops: Int): Boolean

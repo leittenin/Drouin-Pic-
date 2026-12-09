@@ -7,6 +7,7 @@
 #include "drouin/export.h"
 #include "drouin/view.h"
 #include "drouin/gif.h"
+#include "drouin/shapefit.h"
 
 #include <chrono>
 #include <cstring>
@@ -1251,6 +1252,64 @@ static void testGif() {
     CHECK(bad == 0);
 }
 
+static void testShapeFit() {
+    std::puts("correção de formas: círculo, elipse girada, linha, rabiscos recusados");
+    uint32_t seed = 7;
+    auto noise = [&](float amp) { seed = seed * 1103515245u + 12345u; return (float((seed >> 8) & 0xFFFF) / 65535.0f - 0.5f) * 2 * amp; };
+    auto ellipse = [&](Vec2 c, float rx, float ry, float rot, float turns, float jitter, int n, float a0 = 0.4f) {
+        std::vector<Vec2> v;
+        for (int i = 0; i <= n; ++i) {
+            const float t = a0 + turns * 6.2831853f * i / n;
+            const float u = rx * std::cos(t) + noise(jitter), w = ry * std::sin(t) + noise(jitter);
+            v.push_back({c.x + u * std::cos(rot) - w * std::sin(rot), c.y + u * std::sin(rot) + w * std::cos(rot)});
+        }
+        return v;
+    };
+    // A wobbly hand circle (radius 150, ±6 px, slight overshoot) -> perfect circle.
+    ShapeFit c = fitShape(ellipse({400, 300}, 152, 146, 0, 1.04f, 6, 90), false);
+    CHECK(c.kind == ShapeFit::Circle);
+    NEAR(c.center.x, 400, 6); NEAR(c.center.y, 300, 6); NEAR(c.rx, 149, 6);
+    CHECK(c.rx == c.ry);
+    // Rotated ellipse 220 x 90 at 30° -> ellipse with those parameters.
+    ShapeFit el = fitShape(ellipse({300, 300}, 220, 90, 0.5236f, 1.0f, 3, 120), true);
+    CHECK(el.kind == ShapeFit::Ellipse);
+    NEAR(std::max(el.rx, el.ry), 220, 8); NEAR(std::min(el.rx, el.ry), 90, 6);
+    float rot = el.rx >= el.ry ? el.angle : el.angle + 1.5708f;
+    while (rot > 1.5708f) rot -= 3.14159f;
+    while (rot < -1.5708f) rot += 3.14159f;
+    NEAR(rot, 0.5236f, 0.06);
+    // Shape starts where the stroke started.
+    {
+        const float t = el.startAngle;
+        const float u = el.rx * std::cos(t), w = el.ry * std::sin(t);
+        const Vec2 p0(el.center.x + u * std::cos(el.angle) - w * std::sin(el.angle), el.center.y + u * std::sin(el.angle) + w * std::cos(el.angle));
+        const auto src = ellipse({300, 300}, 220, 90, 0.5236f, 1.0f, 0, 120);
+        CHECK((p0 - src.front()).length() < 12);
+    }
+    // Clockwise vs counter-clockwise.
+    CHECK(fitShape(ellipse({300, 300}, 150, 150, 0, -1.0f, 2, 90), false).direction == -1);
+    CHECK(c.direction == 1);
+    // A slightly wavy straight stroke -> line between its ends.
+    std::vector<Vec2> ln;
+    for (int i = 0; i <= 60; ++i) ln.push_back({100.0f + i * 8, 200.0f + i * 3 + noise(3)});
+    ShapeFit l = fitShape(ln, false);
+    CHECK(l.kind == ShapeFit::Line);
+    NEAR(l.a.x, 100, 3); NEAR(l.b.x, 580, 3);
+    // Not shapes: an open half circle, an S curve, a zig-zag, a tiny dot.
+    CHECK(fitShape(ellipse({300, 300}, 150, 150, 0, 0.5f, 1, 60), false).kind == ShapeFit::None);
+    std::vector<Vec2> sc;
+    for (int i = 0; i <= 80; ++i) { const float t = i / 80.0f; sc.push_back({100 + 400 * t, 300 + 120 * std::sin(t * 6.2831853f)}); }
+    CHECK(fitShape(sc, false).kind == ShapeFit::None);
+    std::vector<Vec2> zz;
+    for (int i = 0; i <= 20; ++i) zz.push_back({100.0f + i * 20, (i % 2) ? 100.0f : 180.0f});
+    CHECK(fitShape(zz, false).kind == ShapeFit::None);
+    CHECK(fitShape({{10, 10}, {12, 11}, {11, 13}}, false).kind == ShapeFit::None);
+    // A sloppy circle (±14%): fine when the pen is held, refused by automatic mode.
+    const auto sloppy = ellipse({400, 400}, 150, 150, 0, 1.0f, 21, 70);
+    CHECK(fitShape(sloppy, false).kind == ShapeFit::Circle);
+    CHECK(fitShape(sloppy, true).kind == ShapeFit::None);
+}
+
 int main() {
     testPaintAndUndo();
     testOpacityCap();
@@ -1284,6 +1343,7 @@ int main() {
     testTaperAndFingerPressure();
     testAnimation();
     testGif();
+    testShapeFit();
     benchmark();
     std::printf("\n%d verificações, %d falhas\n", g_passed + g_failed, g_failed);
     return g_failed ? 1 : 0;

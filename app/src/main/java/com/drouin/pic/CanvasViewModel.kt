@@ -544,6 +544,23 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         _frame.value++
     }
 
+    /** Shape correction: 0 off, 1 hold the pen still at the end of a stroke, 2 automatic. */
+    val quickShapeMode = MutableStateFlow(prefs.getInt("quick_shape", 1))
+    fun setQuickShapeMode(m: Int) { quickShapeMode.value = m; prefs.edit().putInt("quick_shape", m).apply() }
+    private var quickShapeHintShown = prefs.getBoolean("quick_shape_hint", false)
+
+    /** Draws the corrected shape in place of the stroke (already cancelled by the canvas). */
+    fun quickShape(shape: com.drouin.pic.canvas.QuickShape, uptime: Long, replace: Boolean) {
+        val e = _engine.value ?: return
+        if (replace) e.undo()  // the ellipse just drawn, replaced by its circle
+        drawShape(shape.points(), shape.closed, uptime)
+        if (!replace && shape.kind == com.drouin.pic.canvas.QuickShape.ELLIPSE && !quickShapeHintShown) {
+            quickShapeHintShown = true
+            prefs.edit().putBoolean("quick_shape_hint", true).apply()
+            showToast("Elipse · toque com outro dedo para virar círculo")
+        }
+    }
+
     /** Renders text with the platform's typography and adds it as a new layer, then
      *  switches to Transform so it can be placed. */
     fun insertText(text: String, sizePx: Float, font: TextFont, bold: Boolean, align: Int) {

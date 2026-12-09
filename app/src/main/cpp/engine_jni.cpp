@@ -26,6 +26,7 @@
 #include "drouin/export.h"
 #include "drouin/view.h"
 #include "drouin/gif.h"
+#include "drouin/shapefit.h"
 #include "gl_renderer.h"
 
 #define LOG_TAG "DrouinEngine"
@@ -1120,6 +1121,27 @@ Java_com_drouin_pic_engine_NativeEngine_nativeCaptureAnimFrame(JNIEnv* env, jobj
     jintArray out = env->NewIntArray(jsize(n));
     env->SetIntArrayRegion(out, 0, jsize(n), argb.data());
     return out;
+}
+
+// Shape correction. points = x,y pairs (screen). Returns [kind, ...] or null:
+// line [1, ax, ay, bx, by]; ellipse/circle [2|3, cx, cy, rx, ry, angle, startAngle, direction].
+JNIEXPORT jfloatArray JNICALL
+Java_com_drouin_pic_engine_NativeEngine_nativeFitShape(JNIEnv* env, jobject, jfloatArray pts, jboolean strict) {
+    const jsize n = env->GetArrayLength(pts) / 2;
+    std::vector<float> f(size_t(n) * 2);
+    env->GetFloatArrayRegion(pts, 0, n * 2, f.data());
+    std::vector<Vec2> v;
+    v.reserve(size_t(n));
+    for (jsize i = 0; i < n; ++i) v.push_back({f[size_t(i) * 2], f[size_t(i) * 2 + 1]});
+    const ShapeFit s = fitShape(v, strict);
+    std::vector<float> out;
+    if (s.kind == ShapeFit::Line) out = {1, s.a.x, s.a.y, s.b.x, s.b.y};
+    else if (s.kind != ShapeFit::None)
+        out = {float(s.kind), s.center.x, s.center.y, s.rx, s.ry, s.angle, s.startAngle, float(s.direction)};
+    else return nullptr;
+    jfloatArray arr = env->NewFloatArray(jsize(out.size()));
+    env->SetFloatArrayRegion(arr, 0, jsize(out.size()), out.data());
+    return arr;
 }
 
 // ---------------------------------------------------------------- GIF writer

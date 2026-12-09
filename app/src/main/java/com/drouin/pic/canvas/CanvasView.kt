@@ -60,6 +60,10 @@ class CanvasView(
         /** Shape tool: outline being dragged (null = none) and the final shape. */
         fun onShapePreview(points: FloatArray?, closed: Boolean)
         fun onShapeDone(points: FloatArray, closed: Boolean, uptime: Long)
+        /** Shape correction: 0 off, 1 hold the pen still at the end, 2 automatic on release. */
+        fun quickShapeMode(): Int
+        /** Replace the stroke just drawn by a corrected shape (replace = undo the previous one first). */
+        fun onQuickShape(shape: QuickShape, uptime: Long, replace: Boolean)
     }
 
     private enum class Mode { Idle, Primary, Navigating, Finishing }
@@ -74,6 +78,28 @@ class CanvasView(
     private var lastY = 0f
     private var stylusSeen = false
     private val samples = FloatArray(6 * 64)
+    // Shape correction: the stroke's points, and whether it already became a shape.
+    private val strokePts = ArrayList<Float>()
+    private var snapped: QuickShape? = null
+    private var holdX = 0f
+    private var holdY = 0f
+    private val holdSlop = 6f * context.resources.displayMetrics.density
+    private val holdCheck = Runnable {
+        if (mode != Mode.Primary || action != PrimaryAction.Draw || snapped != null) return@Runnable
+        if (listener.quickShapeMode() != 1) return@Runnable
+        val shape = QuickShape.fit(strokePts.toFloatArray(), strict = false) ?: return@Runnable
+        engine.strokeCancel()
+        snapped = shape
+        performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+        listener.onQuickShape(shape, android.os.SystemClock.uptimeMillis(), replace = false)
+        requestRender()
+    }
+    private var hasHoldPending = false
+    private fun addStrokePoint(x: Float, y: Float) {
+        val n = strokePts.size
+        if (n >= 2 && hypot(x - strokePts[n - 2], y - strokePts[n - 1]) < 1.5f) return
+        strokePts.add(x); strokePts.add(y)
+    }
     private val lasso = ArrayList<Float>()
     private var cornerIndex = -1
     private var liqX = 0f
@@ -153,7 +179,15 @@ class CanvasView(
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 maxPointers = maxOf(maxPointers, ev.pointerCount)
-                when (mode) {
+                if (mode == Mode.Primary && snapped != null) {
+                    // Shape already corrected: a second finger turns an ellipse into a circle.
+                    snapped?.asCircle()?.let { c ->
+                        snapped = c
+                        performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+                        listener.onQuickShape(c, ev.eventTime, replace = true)
+                        requestRender()
+                    }
+                } else when (mode) {
                     Mode.Primary -> {
                         val i = ev.findPointerIndex(primaryPointerId)
                         val withStylus = i >= 0 && isStylus(ev, i)
@@ -215,6 +249,11 @@ class CanvasView(
         mode = Mode.Primary
         when (action) {
             PrimaryAction.Draw -> {
+                strokePts.clear()
+                snapped = null
+                addStrokePoint(startX, startY)
+                holdX = startX; holdY = startY
+                removeCallbacks(holdCheck)
                 listener.onPrepareStroke(ev.getToolType(index) == MotionEvent.TOOL_TYPE_ERASER)
                 engine.strokeBegin(ev.eventTime)
                 sendSamples(ev, index, includeHistory = false)
@@ -248,7 +287,17 @@ class CanvasView(
         val x = ev.getX(i); val y = ev.getY(i)
         when (action) {
             PrimaryAction.Draw -> {
+                if (snapped != null) { lastX = x; lastY = y; return }  // the shape stays as it is
                 sendSamples(ev, i, includeHistory = true)
+                for (h in 0 until ev.historySize) addStrokePoint(ev.getHistoricalX(i, h), ev.getHistoricalY(i, h))
+                addStrokePoint(x, y)
+                // Held still for a moment -> try to turn the stroke into a shape.
+                if (hypot(x - holdX, y - holdY) > holdSlop || !hasHoldPending) {
+                    holdX = x; holdY = y
+                    removeCallbacks(holdCheck)
+                    postDelayed(holdCheck, 500)
+                    hasHoldPending = true
+                }
                 requestRender()
                 removeCallbacks(staleFrame)
                 postDelayed(staleFrame, 45)
@@ -299,10 +348,19 @@ class CanvasView(
         val y = if (i >= 0) ev.getY(i) else lastY
         when (action) {
             PrimaryAction.Draw -> {
+                removeCallbacks(holdCheck); hasHoldPending = false
+                if (snapped != null) { snapped = null; requestRender(); return }  // already replaced by the shape
                 if (i >= 0) sendSamples(ev, i, includeHistory = true)
-                engine.strokeEnd()
+                addStrokePoint(x, y)
+                val auto = if (listener.quickShapeMode() == 2) QuickShape.fit(strokePts.toFloatArray(), strict = true) else null
+                if (auto != null) {
+                    engine.strokeCancel()
+                    listener.onQuickShape(auto, ev.eventTime, replace = false)
+                } else {
+                    engine.strokeEnd()
+                    listener.onDocumentChanged()
+                }
                 requestRender()
-                listener.onDocumentChanged()
             }
             PrimaryAction.SelectRect, PrimaryAction.SelectEllipse -> {
                 listener.onSelectionPreview(null)
@@ -326,8 +384,13 @@ class CanvasView(
 
     /** The primary action turned out to be the start of a gesture. */
     private fun abortPrimary(recent: Boolean) {
+        if (action == PrimaryAction.Draw && snapped != null) {
+            removeCallbacks(holdCheck); hasHoldPending = false; snapped = null
+            return
+        }
         when (action) {
             PrimaryAction.Draw -> {
+                removeCallbacks(holdCheck); hasHoldPending = false
                 if (recent) engine.strokeCancel() else { engine.strokeEnd(); listener.onDocumentChanged() }
                 requestRender()
             }

@@ -166,6 +166,10 @@ private fun CanvasHost(vm: CanvasViewModel, engine: Engine, onShape: (Pair<Float
                 override fun onFill(x: Float, y: Float) { vm.fillAt(x, y); viewRef?.requestRender() }
                 override fun onShapePreview(points: FloatArray?, closed: Boolean) = onShape(points?.let { it to closed })
                 override fun onShapeDone(points: FloatArray, closed: Boolean, uptime: Long) { vm.drawShape(points, closed, uptime); viewRef?.requestRender() }
+                override fun quickShapeMode(): Int = vm.quickShapeMode.value
+                override fun onQuickShape(shape: com.drouin.pic.canvas.QuickShape, uptime: Long, replace: Boolean) {
+                    vm.quickShape(shape, uptime, replace); viewRef?.requestRender()
+                }
             }).also { v ->
                 viewRef = v
                 vm.attachCanvas(CanvasViewModel.CanvasHooks(
@@ -324,6 +328,17 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                 val grid by vm.gridSpacing.collectAsState()
                 ToggleRow("Grade", grid > 0) { vm.setGrid(if (it) 200 else 0) }
                 if (grid > 0) PillSlider("Espaço da grade", (grid - 25f) / 975f, "$grid px", { vm.setGrid((25 + it * 975).roundToInt()) })
+                val qs by vm.quickShapeMode.collectAsState()
+                BasicText("Correção de formas", style = Dp.small, modifier = Modifier.padding(start = 12.dp, top = 6.dp))
+                Segmented(listOf("Desligada", "Segurar no fim", "Automática"), qs, { vm.setQuickShapeMode(it) }, Modifier.fillMaxWidth().padding(horizontal = 4.dp))
+                BasicText(
+                    when (qs) {
+                        1 -> "Desenhe um círculo, elipse ou linha e segure o dedo parado no fim: vira uma forma perfeita. Com a elipse feita, toque com outro dedo para virar círculo."
+                        2 -> "Formas bem fechadas viram perfeitas ao soltar (só quando o traço é claramente uma forma). Segure no fim para corrigir também traços menos precisos? Use \"Segurar no fim\"."
+                        else -> "Os traços ficam exatamente como foram desenhados."
+                    },
+                    style = Dp.small, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
                 val hapticsOn by vm.haptics.collectAsState()
                 ToggleRow("Vibração ao tocar", hapticsOn) { vm.setHaptics(it) }
                 val right by vm.toolsOnRight.collectAsState()
