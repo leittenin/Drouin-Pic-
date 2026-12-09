@@ -904,7 +904,7 @@ JNIEXPORT jfloatArray JNICALL
 Java_com_drouin_pic_engine_NativeEngine_nativeMapPoints(JNIEnv* env, jobject, jlong h, jfloatArray pts, jboolean toScreen) {
     auto* c = ctx(h);
     const jsize n = env->GetArrayLength(pts);
-    std::vector<float> v(size_t(n));
+    std::vector<float> v(static_cast<size_t>(n));
     env->GetFloatArrayRegion(pts, 0, n, v.data());
     ViewTransform view;
     {

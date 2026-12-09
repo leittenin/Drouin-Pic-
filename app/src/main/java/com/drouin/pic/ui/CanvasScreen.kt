@@ -763,7 +763,7 @@ private fun ToolsPanel(vm: CanvasViewModel, open: (Panel) -> Unit) {
             val persp by vm.perspective.collectAsState()
             ToolTile(Glyph.Perspective, "Perspectiva", active = persp.mode > 0) { open(Panel.Perspective) }
             ToolTile(Glyph.Comic, "Quadrinhos", active = false) { open(Panel.Comic) }
-            ToolTile(Glyph.Eye, "Conforto", active = vm.paperDim.collectAsState().value > 0.01f || vm.paperWarm.collectAsState().value > 0.01f) { open(Panel.View) }
+            ToolTile(Glyph.Comfort, "Conforto", active = vm.paperDim.collectAsState().value > 0.01f || vm.paperWarm.collectAsState().value > 0.01f) { open(Panel.View) }
             val animOn by vm.anim.collectAsState()
             ToolTile(Glyph.Film, "Animação", active = animOn.enabled) {
                 if (!animOn.enabled) { vm.setAnimationEnabled(true); open(Panel.None) } else open(Panel.AnimSettings)
