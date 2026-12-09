@@ -2,6 +2,14 @@
 
 Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
+## 0.9.0 — Correção de formas
+
+- Desenhe um círculo, elipse ou linha e segure o dedo/caneta parado no fim (meio segundo): o traço vira a forma perfeita, com o mesmo pincel, cor e direção, começando onde o traço começou
+- Elipse quase redonda (eixos com 85% ou mais) vira círculo perfeito direto; com a elipse feita, tocar com outro dedo transforma em círculo
+- Modo "Automática": formas bem feitas são corrigidas ao soltar, sem segurar (critério mais rígido, para não estragar traços normais); segurar continua funcionando. "Desligada" mantém tudo à mão. Ajuste no menu do zoom
+- Reconhecedor no motor (ajuste de cônica por mínimos quadrados, com checagem de erro e de volta completa); verificações novas: círculo tremido, elipse girada 30°, linha ondulada, direção, e recusa de meia-volta, S, zigue-zague, ponto; traço desleixado aceito ao segurar e recusado no automático
+- Motor: 492 verificações
+
 ## 0.8.2 — Som dentro do projeto e arrasto com rolagem
 
 - O som da animação agora fica dentro do arquivo .dpic (bloco AUDI, até 40 MB): vai junto ao exportar/importar o projeto, duplicar e fazer backup; o arquivo ao lado do projeto virou só uma cópia para tocar, recriada sozinha. Projetos da 0.8.1 com som são migrados ao abrir

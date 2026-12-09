@@ -86,7 +86,7 @@ class CanvasView(
     private val holdSlop = 6f * context.resources.displayMetrics.density
     private val holdCheck = Runnable {
         if (mode != Mode.Primary || action != PrimaryAction.Draw || snapped != null) return@Runnable
-        if (listener.quickShapeMode() != 1) return@Runnable
+        if (listener.quickShapeMode() == 0) return@Runnable  // hold works in both modes
         val shape = QuickShape.fit(strokePts.toFloatArray(), strict = false) ?: return@Runnable
         engine.strokeCancel()
         snapped = shape

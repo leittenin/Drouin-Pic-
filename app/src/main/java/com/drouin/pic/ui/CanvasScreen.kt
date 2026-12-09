@@ -334,7 +334,7 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                 BasicText(
                     when (qs) {
                         1 -> "Desenhe um círculo, elipse ou linha e segure o dedo parado no fim: vira uma forma perfeita. Com a elipse feita, toque com outro dedo para virar círculo."
-                        2 -> "Formas bem fechadas viram perfeitas ao soltar (só quando o traço é claramente uma forma). Segure no fim para corrigir também traços menos precisos? Use \"Segurar no fim\"."
+                        2 -> "Círculos, elipses e linhas bem feitos viram perfeitos ao soltar, sem segurar; traços que não parecem claramente uma forma ficam como estão. Segurar no fim continua funcionando para os menos precisos."
                         else -> "Os traços ficam exatamente como foram desenhados."
                     },
                     style = Dp.small, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
