@@ -190,6 +190,14 @@ class Engine private constructor(private val handle: Long) {
     private val refs = AtomicInteger(1)
 
     fun retain() { refs.incrementAndGet() }
+    /** Like retain(), but fails instead of reviving an engine that was already destroyed. */
+    fun tryRetain(): Boolean {
+        while (true) {
+            val n = refs.get()
+            if (n <= 0) return false
+            if (refs.compareAndSet(n, n + 1)) return true
+        }
+    }
     fun release() {
         if (refs.decrementAndGet() == 0) NativeEngine.nativeDestroy(handle)
     }

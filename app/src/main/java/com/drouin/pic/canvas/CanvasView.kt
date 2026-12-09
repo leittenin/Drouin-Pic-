@@ -92,6 +92,7 @@ class CanvasView(
     private var holdY = 0f
     private val holdSlop = 6f * context.resources.displayMetrics.density
     private val holdCheck = Runnable {
+        if (detached) return@Runnable
         if (mode != Mode.Primary || action != PrimaryAction.Draw || snapped != null) return@Runnable
         if (listener.quickShapeMode() == 0) return@Runnable  // hold works in both modes
         val shape = QuickShape.fit(strokePts.toFloatArray(), strict = false) ?: return@Runnable
@@ -117,7 +118,7 @@ class CanvasView(
     // Twirl/pinch/expand/restore keep working while the pen is held still.
     private val liquifyHold = object : Runnable {
         override fun run() {
-            if (mode == Mode.Primary && action == PrimaryAction.Liquify) {
+            if (!detached && mode == Mode.Primary && action == PrimaryAction.Liquify) {
                 listener.onLiquifyDab(liqX, liqY, 0f, 0f)
                 requestRender()
                 postDelayed(this, 30)
@@ -142,7 +143,7 @@ class CanvasView(
 
     // If the pen stops, no new events arrive; one late frame lets the engine drop a
     // prediction that would otherwise stay ahead of the pen.
-    private val staleFrame = Runnable { requestRender() }
+    private val staleFrame = Runnable { if (!detached) requestRender() }
 
     init {
         engine.retain()
@@ -164,7 +165,16 @@ class CanvasView(
     @Volatile var drawnFrames = 0L
         private set
 
+    @Volatile private var detached = false
+
     override fun onDetachedFromWindow() {
+        // Pending timers must not reach the engine after it is released.
+        detached = true
+        removeCallbacks(holdCheck)
+        removeCallbacks(liquifyHold)
+        removeCallbacks(staleFrame)
+        if (mode == Mode.Primary && action == PrimaryAction.Draw && snapped == null) runCatching { engine.strokeCancel() }
+        mode = Mode.Idle
         super.onDetachedFromWindow()  // stops the GL thread and waits for it
         engine.release()
     }

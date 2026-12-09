@@ -294,6 +294,7 @@ JNIEXPORT void JNICALL
 Java_com_drouin_pic_engine_NativeEngine_nativeStrokeAdd(JNIEnv* env, jobject, jlong h,
                                                          jfloatArray samples, jint count) {
     auto* c = ctx(h);
+    count = std::max(0, std::min<jint>(count, env->GetArrayLength(samples) / 6));  // never read past the array
     jfloat* s = env->GetFloatArrayElements(samples, nullptr);
     {
         std::lock_guard<std::mutex> q(c->queueMutex);
@@ -574,6 +575,7 @@ Java_com_drouin_pic_engine_NativeEngine_nativeImportImage(JNIEnv* env, jobject, 
                                                            jint hh, jint x, jint y, jbyteArray name) {
     auto* c = ctx(h);
     const std::string n = utf8(env, name);
+    if (w <= 0 || hh <= 0 || w > 16384 || hh > 16384 || env->GetArrayLength(pixels) < jlong(w) * hh) return 0;
     std::vector<uint8_t> rgba(size_t(w) * hh * 4);
     jint* p = env->GetIntArrayElements(pixels, nullptr);
     for (size_t i = 0; i < size_t(w) * hh; ++i) {
@@ -1275,7 +1277,9 @@ Java_com_drouin_pic_engine_NativeEngine_nativeGifBegin(JNIEnv* env, jobject, jlo
 JNIEXPORT jboolean JNICALL
 Java_com_drouin_pic_engine_NativeEngine_nativeGifFrame(JNIEnv* env, jobject, jlong g, jintArray px, jint delayCs, jboolean dither) {
     const auto rgba = argbToRgba(env, px);
-    return reinterpret_cast<GifWriter*>(g)->addFrame(rgba.data(), delayCs, dither);
+    auto* gw = reinterpret_cast<GifWriter*>(g);
+    if (rgba.size() != size_t(gw->width()) * gw->height() * 4) return false;  // wrong frame size
+    return gw->addFrame(rgba.data(), delayCs, dither);
 }
 
 JNIEXPORT jboolean JNICALL

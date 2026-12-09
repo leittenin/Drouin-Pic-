@@ -240,9 +240,20 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshProjects() { _projects.value = store.list() }
 
+    // Guards against double taps: one open and one close at a time.
+    private var opening = false
+    private var closing = false
+
     fun openProject(p: ProjectMeta) {
-        if (_engine.value != null) return
+        if (_engine.value != null || opening || closing) return
+        opening = true
         viewModelScope.launch {
+            try { openProjectNow(p) } finally { opening = false }
+        }
+    }
+
+    private suspend fun openProjectNow(p: ProjectMeta) {
+        run {
             _busy.value = "Abrindo…"
             val file = store.file(p.id)
             val e = withContext(Dispatchers.IO) {
@@ -251,7 +262,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             _busy.value = null
             if (e == null) {
                 showMessage("Não foi possível abrir \"${p.name}\": o arquivo está danificado. Ele foi mantido sem alterações.")
-                return@launch
+                return
             }
             e.setPrediction(prefs.getBoolean("prediction", true))
             e.setGrid(gridSpacing.value)
@@ -261,6 +272,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             _engine.value = e
             dirty = !file.exists()  // a brand-new canvas is saved right away
             _saveStatus.value = if (dirty) SaveStatus.Pending else SaveStatus.Saved
+            thumbsAllDirty = true
+            _thumbs.value = emptyMap()
             loadAnimation(e)
             loadGuides(e)
             refreshAll()
@@ -278,9 +291,12 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     /** Saves, writes the gallery thumbnail and goes back to the gallery. */
     fun closeProject() {
         val e = _engine.value ?: return
+        if (closing) return
+        closing = true
         stopPlayback()
         releasePlayer()
         viewModelScope.launch(NonCancellable) {
+          try {
             commitSessions()
             stopRecorder()
             pendingSave?.cancel()
@@ -290,6 +306,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             _project.value = null
             e.release()  // the canvas view releases its own reference when it detaches
             refreshProjects()
+          } finally { closing = false }
         }
     }
 
@@ -300,8 +317,22 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun renameProject(id: String, name: String) { store.rename(id, name); refreshProjects() }
-    fun duplicateProject(id: String) { store.duplicate(id); refreshProjects() }
-    fun deleteProject(id: String) { store.delete(id); refreshProjects() }
+    // Copying/deleting can mean hundreds of MB (drawing + process recording): never on the main thread.
+    fun duplicateProject(id: String) {
+        viewModelScope.launch {
+            _busy.value = "Duplicando…"
+            val ok = withContext(Dispatchers.IO) { runCatching { store.duplicate(id) }.getOrNull() != null }
+            _busy.value = null
+            refreshProjects()
+            if (!ok) showMessage("Não foi possível duplicar (pouco espaço no aparelho?).")
+        }
+    }
+    fun deleteProject(id: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { runCatching { store.delete(id) } }
+            refreshProjects()
+        }
+    }
 
     /** Largest canvas offered on this device (tiles live in native memory; this keeps
      *  history and layers comfortable on mid-range phones). */
@@ -499,9 +530,11 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putFloat("fill_tol", fillTolerance.value).putBoolean("fill_all", fillAllLayers.value).putInt("fill_gap", fillGapClose.value).apply()
         viewModelScope.launch {
             _busy.value = "Preenchendo…"
+            val argb = color.value.rgb.toArgb()
             val ok = withContext(Dispatchers.Default) {
-                e.fill(x, y, color.value.rgb.toArgb(), fillTolerance.value, fillAllLayers.value, fillGapClose.value, 1)
+                runCatching { e.keepAlive { it.fill(x, y, argb, fillTolerance.value, fillAllLayers.value, fillGapClose.value, 1) } }.getOrDefault(false)
             }
+            if (_engine.value !== e) { _busy.value = null; return@launch }
             _busy.value = null
             if (ok) { rememberColor(color.value.rgb.toArgb()); afterEdit() }
             else showToast(if (_state.value.activeIsGroup) "Escolha uma camada (não um grupo)" else "Nada a preencher aqui")
@@ -590,9 +623,11 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                     val px = IntArray(w * h)
                     bmp.getPixels(px, 0, w, 0, 0, w, h)
                     bmp.recycle()
-                    e.importImage(px, w, h, (st.canvasWidth - w) / 2, (st.canvasHeight - h) / 2, text.lines().first().take(24))
+                    if (_engine.value !== e) error("o desenho foi fechado")
+                    e.keepAlive { it.importImage(px, w, h, (st.canvasWidth - w) / 2, (st.canvasHeight - h) / 2, text.lines().first().take(24)) }
                 }
             }
+            if (_engine.value !== e) return@launch
             result.onSuccess { id ->
                 if (id == 0) showMessage("Limite de camadas atingido.")
                 else { afterEdit(); setTool(Tool.Transform) }
@@ -857,8 +892,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     fun ungroup(id: Int) { _engine.value?.ungroup(id); afterEdit() }
     fun flattenGroup(id: Int) { _engine.value?.flattenGroup(id); afterEdit() }
     fun toggleCollapsed(l: LayerInfo) { _engine.value?.setGroupCollapsed(l.id, !l.collapsed); refreshAll(); markDirty() }
-    fun mergeDown(id: Int) { _engine.value?.mergeDown(id); afterEdit() }
-    fun clearLayer(id: Int) { _engine.value?.clearLayer(id); afterEdit() }
+    fun mergeDown(id: Int) { _engine.value?.mergeDown(id); thumbsAllDirty = true; afterEdit() }
+    fun clearLayer(id: Int) { _engine.value?.clearLayer(id); thumbsAllDirty = true; afterEdit() }
     fun setLayerOpacity(id: Int, v: Float) { _engine.value?.setLayerOpacity(id, v); afterEdit(changedPixels = false) }
     fun setLayerVisible(id: Int, v: Boolean) { _engine.value?.setLayerVisible(id, v); afterEdit(changedPixels = false) }
     fun setLayerBlend(id: Int, m: BlendMode) { _engine.value?.setLayerBlend(id, m); afterEdit(changedPixels = false) }
@@ -899,28 +934,63 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                     bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
                     val w = bmp.width; val h = bmp.height
                     bmp.recycle()
-                    e.importImage(px, w, h, (st.canvasWidth - w) / 2, (st.canvasHeight - h) / 2, "Imagem")
+                    if (_engine.value !== e) error("o desenho foi fechado")
+                    e.keepAlive { it.importImage(px, w, h, (st.canvasWidth - w) / 2, (st.canvasHeight - h) / 2, "Imagem") }
                 }
             }
+            if (_engine.value !== e) return@launch
             result.onSuccess { id -> if (id == 0) showMessage("Não foi possível importar: limite de camadas atingido.") }
                 .onFailure { showMessage("Não foi possível importar a imagem (${it.message}).") }
             afterEdit()
         }
     }
 
-    private fun refreshThumbnails() {
+    /** Keeps the engine alive while background work uses it (the project may close meanwhile). */
+    private inline fun <T> Engine.keepAlive(block: (Engine) -> T): T {
+        if (!tryRetain()) error("o desenho foi fechado")
+        try { return block(this) } finally { release() }
+    }
+
+    private var thumbsAllDirty = true
+    private var lastThumbLayout: List<Long> = emptyList()
+
+    /**
+     * Layer thumbnails. Only what can have changed is redrawn: the active layer and the
+     * groups above it, plus new layers; everything after undo/redo or a layer reshuffle.
+     */
+    private fun refreshThumbnails(all: Boolean = false) {
         val e = _engine.value ?: return
         thumbJob?.cancel()
         thumbJob = viewModelScope.launch {
             delay(120)  // coalesce bursts of edits
-            val ids = _layers.value.map { it.id }
-            val map = withContext(Dispatchers.Default) {
-                ids.associateWith { id ->
-                    val (w, h, px) = e.thumbnail(id, 96)
-                    Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888).asImageBitmap()
-                }
+            val layers = _layers.value
+            val layout = layers.map { (it.id.toLong() shl 32) or (it.parent.toLong() and 0xFFFFFFFFL) }
+            val old = _thumbs.value
+            val full = all || thumbsAllDirty || layout != lastThumbLayout || old.isEmpty()
+            val ids: List<Int> = if (full) layers.map { it.id } else {
+                val byId = layers.associateBy { it.id }
+                val want = LinkedHashSet<Int>()
+                var cur = layers.firstOrNull { it.active }
+                var guard = 0
+                while (cur != null && guard++ < 64) { want += cur.id; cur = byId[cur.parent] }
+                layers.forEach { if (it.id !in old) want += it.id }
+                want.toList()
             }
-            _thumbs.value = map
+            val fresh = withContext(Dispatchers.Default) {
+                runCatching {
+                    e.keepAlive { eng ->
+                        ids.associateWith { id ->
+                            val (w, h, px) = eng.thumbnail(id, 96)
+                            Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888).asImageBitmap()
+                        }
+                    }
+                }.getOrNull()
+            } ?: return@launch
+            if (_engine.value !== e) return@launch
+            val keep = layers.map { it.id }.toSet()
+            _thumbs.value = old.filterKeys { it in keep } + fresh
+            lastThumbLayout = layout
+            if (full) thumbsAllDirty = false
         }
     }
 
@@ -931,6 +1001,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             val label = it.historyLabels().first
             val wasSession = _state.value.transforming || _state.value.liquifying
             if (it.undo()) {
+                thumbsAllDirty = true
                 if (tool.value == Tool.Transform || tool.value == Tool.Liquify) tool.value = Tool.Brush
                 afterEdit()
                 showToast(if (wasSession) "Cancelado" else "Desfeito: ${label.ifEmpty { "ação" }}")
@@ -940,7 +1011,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     fun redo() {
         _engine.value?.let {
             val label = it.historyLabels().second
-            if (it.redo()) { afterEdit(); showToast("Refeito: ${label.ifEmpty { "ação" }}") }
+            if (it.redo()) { thumbsAllDirty = true; afterEdit(); showToast("Refeito: ${label.ifEmpty { "ação" }}") }
         }
     }
 
@@ -1248,6 +1319,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         val groups = r.drop(1)
         val added = groups.count { it != 0 } - p.groups.count { g -> g != 0 && _layers.value.any { it.id == g } }
         panels.value = p.copy(bordersLayer = id, groups = groups)
+        thumbsAllDirty = true
         guideEdit.value = GuideEdit.None
         selectedPanel.value = -1
         savePanels()
@@ -1470,6 +1542,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     fun importAudio(uri: Uri) {
         val p = _project.value ?: return
+        val owner = _engine.value ?: return  // the sound belongs to this drawing, even if another opens meanwhile
         viewModelScope.launch {
             val app = getApplication<Application>()
             val name = runCatching {
@@ -1491,11 +1564,13 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                     if (!hasAudio) { tmp.delete(); error("sem áudio") }
                     if (tmp.length() > MAX_AUDIO_BYTES) { tmp.delete(); error("grande") }
                     if (!tmp.renameTo(dst)) { tmp.copyTo(dst, overwrite = true); tmp.delete() }
-                    _engine.value?.setAudio(dst.readBytes())  // goes inside the project file
+                    val bytes = dst.readBytes()
+                    owner.keepAlive { it.setAudio(bytes) }  // goes inside the project file
                 }.fold({ "" }, { it.message ?: "erro" })
             }
             if (ok == "grande") { showMessage("Som grande demais (máximo de ${MAX_AUDIO_BYTES / (1024 * 1024)} MB). Use um trecho menor ou MP3."); return@launch }
             if (ok.isNotEmpty()) { showMessage("Esse arquivo não tem um som que o aparelho consiga ler."); return@launch }
+            if (_engine.value !== owner) return@launch  // drawing closed meanwhile
             releasePlayer()
             updateAnimation { it.copy(audioName = name.take(80), audioOffsetMs = 0) }
             refreshAudioDuration()

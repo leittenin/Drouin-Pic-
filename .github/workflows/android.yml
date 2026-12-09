@@ -25,6 +25,7 @@ jobs:
           cmake -S engine -B build-engine -DDROUIN_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build build-engine -j4
           ./build-engine/engine_tests
+          ./build-engine/engine_fuzz 8 600
 
   apk:
     name: APK Android

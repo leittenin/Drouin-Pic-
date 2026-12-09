@@ -25,6 +25,8 @@ public:
     bool end();
 
     const std::vector<uint8_t>& palette() const { return palette_; }  // rgb triplets
+    int width() const { return w_; }
+    int height() const { return h_; }
     uint8_t indexOf(uint8_t r, uint8_t g, uint8_t b) const { return lut_[((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)]; }
     uint8_t indexOfDithered(int x, int y, uint8_t r, uint8_t g, uint8_t b) const;
 

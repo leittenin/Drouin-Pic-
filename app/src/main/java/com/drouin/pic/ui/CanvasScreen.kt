@@ -394,7 +394,10 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
 
         val busy by vm.busy.collectAsState()
         busy?.let {
-            Box(Modifier.fillMaxSize().background(Dp.Scrim), contentAlignment = Alignment.Center) {
+            // Blocks touches while working (a second tap would start a second task).
+            Box(Modifier.fillMaxSize().background(Dp.Scrim).pointerInput(Unit) {
+                awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
+            }, contentAlignment = Alignment.Center) {
                 Box(Modifier.clip(RoundedCornerShape(Dp.R.lg)).background(Dp.SurfaceRaised).padding(horizontal = 22.dp, vertical = 16.dp)) {
                     BasicText(it, style = Dp.label)
                 }

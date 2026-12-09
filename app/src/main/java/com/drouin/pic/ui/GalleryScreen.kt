@@ -128,7 +128,10 @@ fun GalleryScreen(vm: CanvasViewModel) {
         menuFor?.let { p -> ProjectMenu(vm, p) { menuFor = null } }
 
         busy?.let {
-            Box(Modifier.fillMaxSize().background(Dp.Scrim), contentAlignment = Alignment.Center) {
+            // Blocks touches while working (a second tap would start a second task).
+            Box(Modifier.fillMaxSize().background(Dp.Scrim).pointerInput(Unit) {
+                awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
+            }, contentAlignment = Alignment.Center) {
                 Box(Modifier.clip(RoundedCornerShape(Dp.R.lg)).background(Dp.SurfaceRaised).padding(horizontal = 22.dp, vertical = 16.dp)) {
                     BasicText(it, style = Dp.label)
                 }
@@ -182,8 +185,11 @@ private fun NewTile(onClick: () -> Unit) {
 @Composable
 private fun ProjectCard(vm: CanvasViewModel, p: ProjectMeta, modifier: Modifier, onOpen: () -> Unit, onMenu: () -> Unit) {
     val file = vm.store.thumb(p.id)
-    val thumb = remember(p.id, p.modified, file.exists()) {
-        if (file.exists()) runCatching { BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() }.getOrNull() else null
+    // Decoded off the main thread, so a long gallery scrolls smoothly.
+    val thumb by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, p.id, p.modified) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            if (file.exists()) runCatching { BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() }.getOrNull() else null
+        }
     }
     Column(modifier.pressable(pressedScale = 0.96f, onLongPress = onMenu, onClick = onOpen)) {
         Box(
@@ -191,7 +197,8 @@ private fun ProjectCard(vm: CanvasViewModel, p: ProjectMeta, modifier: Modifier,
                 .border(1.dp, Dp.GlassEdge, RoundedCornerShape(Dp.R.lg)),
             contentAlignment = Alignment.Center,
         ) {
-            if (thumb != null) Image(thumb, p.name, Modifier.fillMaxSize().padding(8.dp), contentScale = ContentScale.Fit)
+            val t = thumb
+            if (t != null) Image(t, p.name, Modifier.fillMaxSize().padding(8.dp), contentScale = ContentScale.Fit)
             else BasicText("${p.width} × ${p.height}", style = Dp.small)
         }
         Row(Modifier.padding(top = 6.dp, start = 2.dp), verticalAlignment = Alignment.CenterVertically) {

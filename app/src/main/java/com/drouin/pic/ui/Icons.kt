@@ -118,8 +118,8 @@ private fun DrawScope.drawGlyph(g: Glyph, tint: Color) {
         Glyph.Eye, Glyph.EyeOff -> {
             val eye = Path().apply {
                 moveTo(3f * u, 12f * u)
-                quadraticBezierTo(12f * u, 4f * u, 21f * u, 12f * u)
-                quadraticBezierTo(12f * u, 20f * u, 3f * u, 12f * u)
+                quadraticTo(12f * u, 4f * u, 21f * u, 12f * u)
+                quadraticTo(12f * u, 20f * u, 3f * u, 12f * u)
             }
             drawPath(eye, tint, style = stroke)
             drawCircle(tint, 2.6f * u, p(12f, 12f), style = stroke)
@@ -159,7 +159,7 @@ private fun DrawScope.drawGlyph(g: Glyph, tint: Color) {
         }
         Glyph.Copy -> {
             drawRoundRect(tint, topLeft = p(8f, 8f), size = Size(12f * u, 12f * u), cornerRadius = CornerRadius(2f * u), style = stroke)
-            val back = Path().apply { moveTo(5f * u, 15f * u); lineTo(5f * u, 6f * u); quadraticBezierTo(5f * u, 4f * u, 7f * u, 4f * u); lineTo(15f * u, 4f * u) }
+            val back = Path().apply { moveTo(5f * u, 15f * u); lineTo(5f * u, 6f * u); quadraticTo(5f * u, 4f * u, 7f * u, 4f * u); lineTo(15f * u, 4f * u) }
             drawPath(back, tint, style = stroke)
         }
         Glyph.Merge -> {
@@ -190,7 +190,7 @@ private fun DrawScope.drawGlyph(g: Glyph, tint: Color) {
             drawCircle(tint, 1.6f * u, p(15.5f, 8.5f))
         }
         Glyph.Clip -> {
-            val path = Path().apply { moveTo(8f * u, 5f * u); lineTo(8f * u, 13f * u); quadraticBezierTo(8f * u, 17f * u, 12f * u, 17f * u); lineTo(18f * u, 17f * u) }
+            val path = Path().apply { moveTo(8f * u, 5f * u); lineTo(8f * u, 13f * u); quadraticTo(8f * u, 17f * u, 12f * u, 17f * u); lineTo(18f * u, 17f * u) }
             drawPath(path, tint, style = stroke)
             val arrow = Path().apply { moveTo(15f * u, 14f * u); lineTo(18f * u, 17f * u); lineTo(15f * u, 20f * u) }
             drawPath(arrow, tint, style = stroke)

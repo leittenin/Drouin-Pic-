@@ -2,6 +2,24 @@
 
 Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
+## 0.11.2 — Caça a bugs (revisão profunda)
+
+Como foi feita: motor sob estresse com 28 mil operações aleatórias (camadas, grupos, traços, desfazer/refazer, seleção, transformar, liquify, quadros de animação, quadrinhos, salvar/abrir) verificando a árvore de camadas a cada passo, com AddressSanitizer/UBSan; análise do Android (lint) no CI; revisão manual de threads, ciclo de vida e ponte nativa.
+
+Resultado do motor: nenhuma falha nem erro de memória. O teste de estresse agora roda em toda compilação (engine_fuzz).
+
+Corrigido no app:
+- Travamento possível ao fechar o desenho com tarefas em segundo plano (miniaturas, balde de tinta, texto, importar imagem, importar som): agora o desenho fica protegido enquanto a tarefa termina, e nada é aplicado a um desenho já fechado ou a outro aberto depois
+- Temporizadores da área de desenho (segurar para forma, liquify, redesenho) podiam rodar depois de a tela fechar: agora são cancelados
+- Toque duplo num desenho da galeria abria duas cópias; voltar duas vezes rápido fechava duas vezes (podia travar): agora uma abertura e um fechamento por vez
+- Índice da galeria podia ser gravado ao mesmo tempo pelo salvamento automático e pela galeria (perda de alteração): agora sincronizado; ids únicos mesmo no mesmo milissegundo
+- Duplicar/excluir desenho rodava na tela principal (podia congelar com gravações grandes): agora em segundo plano com aviso
+- Avisos "Abrindo…/Exportando…" deixavam tocar no que estava atrás: agora bloqueiam o toque
+- Miniaturas de camadas: antes recalculava todas a cada traço (lento com animações de muitos quadros); agora só a camada ativa e seus grupos (todas após desfazer/refazer ou mudança de ordem)
+- Galeria decodifica as miniaturas fora da tela principal (rolagem suave)
+- Ponte nativa: tamanhos de listas vindos do app conferidos antes de ler (traço, importar imagem, quadro de GIF)
+- Avisos de API obsoleta removidos dos ícones
+
 ## 0.11.1 — Ajustes de perspectiva e quadrinhos
 
 - No celular, ao abrir Perspectiva ou Quadrinhos a página se ajusta sozinha ao espaço acima do painel (nada fica escondido atrás dele); botão "Minimizar" reduz o painel a uma faixa com as ações principais (e a página se reajusta)
