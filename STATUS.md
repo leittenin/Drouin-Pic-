@@ -4,7 +4,7 @@ Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
 ## 0.11.4 — Miniaturas dos pincéis de óleo
 
-- As miniaturas de óleo e borrar usavam uma faixa laranja (cor antiga do app) para mostrar a mistura: agora usam a mesma cor branca dos outros pincéis (faixa clara para os de tinta úmida, faixa sólida para os de borrar, que só arrastam a tinta que já existe)
+- As miniaturas de óleo e borrar usavam uma faixa laranja (cor antiga do app) para mostrar a mistura: agora usam a mesma cor branca dos outros pincéis (sem faixa por baixo nos de tinta úmida; faixa branca sólida só nos de borrar, que só arrastam a tinta que já existe)
 
 ## 0.11.3 — Correção visual
 
