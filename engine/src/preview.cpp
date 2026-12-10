@@ -41,13 +41,17 @@ std::vector<uint32_t> renderBrushPreview(const BrushParams& src, int w, int h, C
     };
 
     if (wet) {
-        // A band of base colour for the wet brush to pick up and drag.
+        // A short band of the same ink for the wet brush to pick up and drag, so every
+        // icon in the library reads in one colour. Smudge-only brushes have no paint of
+        // their own: the band is solid so the smear is clearly visible; paint brushes get
+        // a faint band (their own stroke stays the main thing).
         BrushParams base;
-        base.size = h * 0.55f;
-        base.hardness = 0.9f;
+        base.size = h * 0.42f;
+        base.hardness = 0.85f;
         base.pressureSize = 0;
         base.stabilization = 0;
         base.color = under;
+        base.opacity = src.smudge ? 1.0f : 0.3f;
         doc.beginStroke(base);
         for (int i = 0; i <= 20; ++i) doc.strokeInput({w * (0.30f + 0.25f * i / 20.0f), h * 0.5f, 1, 0, 0, i * 8.0});
         doc.endStroke();

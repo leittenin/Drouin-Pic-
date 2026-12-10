@@ -2,6 +2,10 @@
 
 Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
+## 0.11.4 — Miniaturas dos pincéis de óleo
+
+- As miniaturas de óleo e borrar usavam uma faixa laranja (cor antiga do app) para mostrar a mistura: agora usam a mesma cor branca dos outros pincéis (faixa clara para os de tinta úmida, faixa sólida para os de borrar, que só arrastam a tinta que já existe)
+
 ## 0.11.3 — Correção visual
 
 - Tela girada com zoom acima de 200% mostrava as bordas dos traços serrilhadas (pixels "duros" num ângulo). Agora os pixels nítidos só aparecem com a tela reta e zoom de 400% ou mais (ou zoom extremo, 1200%, se girada); no resto, exibição suave. O desenho e as exportações nunca foram afetados

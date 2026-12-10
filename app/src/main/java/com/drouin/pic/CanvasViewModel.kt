@@ -2077,7 +2077,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         const val LIVE_W = 256
         const val PREVIEW_H = 72
         val INK = 0xFFEFEDE8.toInt()     // stroke colour of brush icons (matches Dp.Text)
-        val UNDER = 0xFFFF6B3D.toInt()   // base colour wet brushes mix into (brasa)
+        val UNDER = INK                  // what wet/smudge brushes pick up in their icons: same ink, one colour for all
         const val DEFAULT_WIDTH = 3000
         const val DEFAULT_HEIGHT = 3000
 
