@@ -835,7 +835,14 @@ int GlRenderer::draw(Document& doc, const ViewTransform& view, double timeMs) {
     glUniform4f(uSolidColor_, bg.r * bg.a, bg.g * bg.a, bg.b * bg.a, bg.a);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
-    const GLuint sampler = view.zoom() >= 2.0f ? samplerPixel_ : samplerSmooth_;
+    // Crisp pixels only when they line up with the screen: canvas straight (multiple of
+    // 90°) and zoomed in a lot. Rotated, nearest sampling turns edges into a jagged saw,
+    // so smooth filtering stays on until the zoom is extreme (pixel inspection).
+    const float quarter = 1.57079633f;
+    const float rot = std::fabs(view.rotation() - std::round(view.rotation() / quarter) * quarter);
+    const bool straight = rot < 0.0087f;  // within half a degree
+    const bool pixels = straight ? view.zoom() >= 4.0f : view.zoom() >= 12.0f;
+    const GLuint sampler = pixels ? samplerPixel_ : samplerSmooth_;
     for (int u = 0; u < 4; ++u) glBindSampler(u, sampler);
     glBindSampler(4, 0);
     glBindSampler(5, 0);

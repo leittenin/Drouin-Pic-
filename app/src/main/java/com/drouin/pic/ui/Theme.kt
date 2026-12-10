@@ -34,7 +34,7 @@ fun Modifier.glass(shape: Shape): Modifier = this.clip(shape).background(Dp.Surf
 object Dp {
     // Surfaces
     val Workspace = Color(0xFF0E0F16)
-    val Surface = Color(0xF0181A26)
+    val Surface = Color(0xFA181A26)  // nearly opaque: strokes behind a panel don't show through
     val SurfaceRaised = Color(0xFF2A2C3F)
     val SurfaceSunken = Color(0xFF12131C)
     val Hairline = Color(0x24FFFFFF)

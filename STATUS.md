@@ -2,6 +2,11 @@
 
 Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
+## 0.11.3 — Correção visual
+
+- Tela girada com zoom acima de 200% mostrava as bordas dos traços serrilhadas (pixels "duros" num ângulo). Agora os pixels nítidos só aparecem com a tela reta e zoom de 400% ou mais (ou zoom extremo, 1200%, se girada); no resto, exibição suave. O desenho e as exportações nunca foram afetados
+- Painéis um pouco mais opacos, para os traços atrás não aparecerem através deles
+
 ## 0.11.2 — Caça a bugs (revisão profunda)
 
 Como foi feita: motor sob estresse com 28 mil operações aleatórias (camadas, grupos, traços, desfazer/refazer, seleção, transformar, liquify, quadros de animação, quadrinhos, salvar/abrir) verificando a árvore de camadas a cada passo, com AddressSanitizer/UBSan; análise do Android (lint) no CI; revisão manual de threads, ciclo de vida e ponte nativa.
