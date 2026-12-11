@@ -1116,7 +1116,7 @@ Java_com_drouin_pic_engine_NativeEngine_nativeSetAnimation(JNIEnv* env, jobject,
     c->doc->setAnimation(a);
 }
 
-// action: 0 new frame, 1 select frame a, 2 move frame a -> b. Returns 1 on success.
+// action: 0 new frame, 1 select frame a, 2 move frame a -> b, 3 clear frame a. Returns 1 on success.
 JNIEXPORT jint JNICALL
 Java_com_drouin_pic_engine_NativeEngine_nativeFrameAction(JNIEnv*, jobject, jlong h, jint action, jint a, jint b) {
     auto* c = ctx(h);
@@ -1126,6 +1126,7 @@ Java_com_drouin_pic_engine_NativeEngine_nativeFrameAction(JNIEnv*, jobject, jlon
         case 0: return c->doc->newFrame() != 0 ? 1 : 0;
         case 1: return c->doc->selectFrame(a) ? 1 : 0;
         case 2: return c->doc->moveFrame(a, b) ? 1 : 0;
+        case 3: return c->doc->clearFrame(a) ? 1 : 0;
         default: return 0;
     }
 }

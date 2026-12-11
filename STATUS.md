@@ -5,7 +5,8 @@ Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 ## 0.11.6 — Animação: painel compacto e quadro fixo
 
 - Configurações da animação em abas (Tocar · Papel vegetal · Som · Exportar), com altura limitada e rolagem: o desenho fica visível acima e cada ajuste aparece na hora; nada mais fica cortado no fim do painel
-- Fixar quadro: qualquer quadro pode ficar visível em todos os quadros seguintes (inclusive ao tocar e exportar); marcado com um ponto na linha do tempo
+- Fixar quadro como referência: aparece apagado (opacidade do papel vegetal) em todos os quadros seguintes, a qualquer distância, enquanto se desenha; não aparece ao tocar nem na exportação; ponto na linha do tempo (0.11.7)
+- Limpar quadro: apaga todo o desenho do quadro (todas as camadas dele), um desfazer traz de volta (0.11.7)
 - Motor: 550 verificações (quadro fixo aparece depois, não antes)
 
 ## 0.11.5 — Miniaturas de óleo sem faixa cinza

@@ -1069,17 +1069,30 @@ static void testAnimation() {
     CHECK(k1.show && k1.opacity < 0.5f && k1.tint[3] > 0 && k1.tint[1] > k1.tint[0]);  // after = green
     CHECK(!k2.show);
     CHECK(!doc.frameLook(1, 3, 0, false).show);
-    // Pinned frame: stays on the frames after it, not on the ones before.
+    // Pinned frame: a faded reference on every later frame (any distance), not earlier,
+    // and never in playback/export.
     {
-        Animation pa; pa.enabled = true; pa.pinned = {doc.frameItemId(0)};
+        Animation pa; pa.enabled = true; pa.onionCount = 0; pa.onionOpacity = 0.4f; pa.pinned = {doc.frameItemId(0)};
         doc.setAnimation(pa);
-        doc.selectFrame(2);
-        CHECK(doc.samplePixel(100, 100).r > 0.9f && doc.samplePixel(100, 100).g < 0.1f);  // frame 0 (red) shows on frame 2
-        CHECK(doc.samplePixel(200, 100).b > 0.9f);                                          // with frame 2's own drawing
+        FrameLook lk = doc.frameLook(0, 3, 2, true);
+        CHECK(lk.show && lk.opacity > 0.3f && lk.opacity < 0.5f);
+        CHECK(!doc.frameLook(0, 3, 2, false).show);            // not in export/eyedropper
         pa.pinned = {doc.frameItemId(2)};
         doc.setAnimation(pa);
-        doc.selectFrame(0);
-        CHECK(doc.samplePixel(200, 100).r > 0.9f && doc.samplePixel(200, 100).g > 0.9f);  // a later pinned frame doesn't show earlier
+        CHECK(!doc.frameLook(2, 3, 0, true).show);              // later frame doesn't show on earlier ones
+        pa.pinned = {doc.frameItemId(0)}; pa.playFrame = 2;
+        doc.setAnimation(pa);
+        CHECK(!doc.frameLook(0, 3, 2, true).show);              // playing: hidden
+        // Clear a frame: its drawing goes, one undo brings it back.
+        pa.playFrame = -1; pa.pinned.clear();
+        doc.setAnimation(pa);
+        doc.selectFrame(1);
+        CHECK(doc.samplePixel(100, 100).g > 0.9f && doc.samplePixel(100, 100).r < 0.1f);
+        CHECK(doc.clearFrame(1));
+        CHECK(doc.samplePixel(100, 100).r > 0.9f && doc.samplePixel(100, 100).b > 0.9f);  // paper
+        CHECK(!doc.clearFrame(1));                               // already empty
+        CHECK(doc.undo());
+        CHECK(doc.samplePixel(100, 100).g > 0.9f && doc.samplePixel(100, 100).r < 0.1f);
         doc.setAnimation(a);
     }
     // Move frame 2 to the front: it becomes frame 0.

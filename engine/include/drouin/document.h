@@ -116,8 +116,8 @@ struct Animation {
     bool onionTint = true;       // previous frames red, next frames green
     bool firstIsBackground = false;  // frame 0 always visible underneath
     bool lastIsForeground = false;   // last frame always visible on top
-    // Pinned frames (top-level item ids): shown in full on themselves and on every frame
-    // after them, so e.g. a pinned first frame stays visible while drawing the next ones.
+    // Pinned frames (top-level item ids): drawing references. Shown faded, like an onion
+    // skin, on every frame after them however far, while drawing (not in playback/export).
     std::vector<uint32_t> pinned;
 };
 
@@ -310,6 +310,8 @@ public:
     bool moveFrame(int from, int to);      // reorders whole frames
     // Selects the frame for painting: its layer, or the top plain layer inside a group.
     bool selectFrame(int f);
+    // Erases everything drawn in the frame (every layer in it). One undo step.
+    bool clearFrame(int f);
     // ---- Comic panels ----
     // Draws the panel borders (inside each rectangle, anti-aliased) on a layer at the top:
     // `bordersLayer` if it still exists (its pixels are replaced), else a new one.

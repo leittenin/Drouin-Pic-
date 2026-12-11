@@ -228,6 +228,7 @@ class Engine private constructor(private val handle: Long) {
     fun newFrame() = NativeEngine.nativeFrameAction(handle, 0, 0, 0) == 1
     fun selectFrame(f: Int) = NativeEngine.nativeFrameAction(handle, 1, f, 0) == 1
     fun moveFrame(from: Int, to: Int) = NativeEngine.nativeFrameAction(handle, 2, from, to) == 1
+    fun clearFrame(f: Int) = NativeEngine.nativeFrameAction(handle, 3, f, 0) == 1
     fun currentFrame() = NativeEngine.nativeCurrentFrame(handle)
     var meta: String
         get() = String(NativeEngine.nativeGetMeta(handle), Charsets.UTF_8)

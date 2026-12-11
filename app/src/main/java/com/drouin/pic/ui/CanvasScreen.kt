@@ -1102,7 +1102,7 @@ private fun AnimFramePanel(vm: CanvasViewModel, onDone: () -> Unit) {
     val f = frames.getOrNull(current) ?: return
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         BasicText("Quadro ${f.index + 1} de ${frames.size}" + if (f.isGroup) " · grupo" else "", style = Dp.title)
-        ToggleRow("Fixar quadro (continua visível nos quadros seguintes)", f.pinned) { vm.setPinned(f.index, it) }
+        ToggleRow("Fixar como referência (aparece apagado nos seguintes)", f.pinned) { vm.setPinned(f.index, it) }
         PillSlider("Duração", (f.hold - 1) / 23f, if (f.hold == 1) "1 quadro" else "${f.hold} quadros · %.2f s".format(f.hold.toFloat() / fps),
             { vm.setHold(f.index, 1 + (it * 23).roundToInt()) })
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1111,6 +1111,7 @@ private fun AnimFramePanel(vm: CanvasViewModel, onDone: () -> Unit) {
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SmallButton("Duplicar", Modifier.weight(1f)) { vm.duplicateFrame(f.index) }
+            SmallButton("Limpar", Modifier.weight(1f)) { vm.clearFrame(f.index) }
             SmallButton("Excluir", Modifier.weight(1f), enabled = frames.size > 1) { vm.deleteFrame(f.index); onDone() }
         }
         BasicText("Cada camada ou grupo do topo da lista de camadas é um quadro. Use um grupo para desenhar um quadro em várias camadas.", style = Dp.small)
@@ -1143,7 +1144,7 @@ private fun AnimSettingsPanel(vm: CanvasViewModel) {
                     PillSlider("Velocidade", (a.fps - 1) / 59f, "${a.fps} quadros/s", { v -> vm.updateAnimation { it.copy(fps = 1 + (v * 59).roundToInt()) } })
                     ToggleRow("Primeiro quadro é o fundo", a.background) { on -> vm.updateAnimation { it.copy(background = on) } }
                     ToggleRow("Último quadro fica na frente", a.foreground) { on -> vm.updateAnimation { it.copy(foreground = on) } }
-                    BasicText("Para manter qualquer quadro visível nos seguintes, toque nele na linha do tempo e use \"Fixar quadro\".", style = Dp.small)
+                    BasicText("Para usar um quadro como referência nos seguintes, toque nele na linha do tempo e use \"Fixar como referência\": ele aparece apagado, como o papel vegetal, enquanto você desenha.", style = Dp.small)
                 }
                 1 -> {
                     PillSlider("Quadros vizinhos", a.onionCount / 12f, if (a.onionCount == 0) "desligado" else "${a.onionCount} antes e depois",

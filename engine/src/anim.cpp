@@ -56,18 +56,22 @@ FrameLook Document::frameLook(int f, int count, int current, bool onion) const {
     if (f == current) return k;
     if (anim_.firstIsBackground && f == 0) return k;
     if (anim_.lastIsForeground && f == count - 1 && count > 1) return k;
-    if (!anim_.pinned.empty() && f < current) {
-        const uint32_t id = frameItemId(f);
-        if (std::find(anim_.pinned.begin(), anim_.pinned.end(), id) != anim_.pinned.end()) return k;
-    }
     k.show = false;
-    if (!onion || anim_.playFrame >= 0 || anim_.onionCount <= 0) return k;
+    if (!onion || anim_.playFrame >= 0) return k;
     const int d = std::abs(f - current);
-    if (d > anim_.onionCount) return k;
-    k.show = true;
-    // Nearest frame at full onion opacity, fading to ~25% of it at the farthest.
-    const float t = anim_.onionCount > 1 ? float(d - 1) / float(anim_.onionCount - 1) : 0.0f;
-    k.opacity = anim_.onionOpacity * (1.0f - 0.75f * t);
+    const bool pinned = f < current && !anim_.pinned.empty() &&
+                        std::find(anim_.pinned.begin(), anim_.pinned.end(), frameItemId(f)) != anim_.pinned.end();
+    if (pinned) {
+        // A pinned frame is a reference: faded like the nearest onion skin, at any distance.
+        k.show = true;
+        k.opacity = std::max(0.15f, anim_.onionOpacity);
+    } else {
+        if (anim_.onionCount <= 0 || d > anim_.onionCount) return k;
+        k.show = true;
+        // Nearest frame at full onion opacity, fading to ~25% of it at the farthest.
+        const float t = anim_.onionCount > 1 ? float(d - 1) / float(anim_.onionCount - 1) : 0.0f;
+        k.opacity = anim_.onionOpacity * (1.0f - 0.75f * t);
+    }
     if (anim_.onionTint) {
         const bool before = f < current;
         k.tint[0] = before ? 0.93f : 0.15f;
@@ -148,6 +152,25 @@ bool Document::selectFrame(int f) {
     }
     activeIndex_ = size_t(i);
     ++animGen_;
+    return true;
+}
+
+bool Document::clearFrame(int f) {
+    const auto frames = frameIndices();
+    if (f < 0 || f >= int(frames.size()) || stroke_ || xform_ || liquify_) return false;
+    const int top = frames[f], start = subtreeStart(top);
+    bool any = false;
+    for (int i = start; i <= top; ++i)
+        if (!layers_[i]->isGroup() && layers_[i]->tileCount() > 0) any = true;
+    if (!any) return false;
+    auto before = captureState();
+    for (int i = start; i <= top; ++i) {
+        Layer& l = *layers_[i];
+        if (l.isGroup() || l.tileCount() == 0) continue;
+        markLayerDirty(l);
+        l.clearPixels();
+    }
+    pushState(before, "Limpar quadro");
     return true;
 }
 

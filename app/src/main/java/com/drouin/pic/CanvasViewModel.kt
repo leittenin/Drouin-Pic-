@@ -1676,7 +1676,15 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         if (e.moveFrame(from, to)) afterEdit()
     }
 
-    /** Pins a frame: it stays visible on every frame after it (and in playback/export). */
+    /** Erases the frame's drawing (all its layers). Undoable. */
+    fun clearFrame(i: Int) {
+        val e = _engine.value ?: return
+        if (playing.value) stopPlayback()
+        if (e.clearFrame(i)) { thumbsAllDirty = true; afterEdit(); showToast("Quadro limpo · desfazer traz de volta") }
+        else showToast("O quadro já está vazio")
+    }
+
+    /** Pins a frame: a faded reference on every later frame while drawing. */
     fun setPinned(i: Int, on: Boolean) {
         val f = _frames.value.getOrNull(i) ?: return
         updateAnimation { a -> a.copy(pinned = if (on) a.pinned + f.id else a.pinned - f.id) }
