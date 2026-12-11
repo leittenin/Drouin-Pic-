@@ -56,6 +56,10 @@ FrameLook Document::frameLook(int f, int count, int current, bool onion) const {
     if (f == current) return k;
     if (anim_.firstIsBackground && f == 0) return k;
     if (anim_.lastIsForeground && f == count - 1 && count > 1) return k;
+    if (!anim_.pinned.empty() && f < current) {
+        const uint32_t id = frameItemId(f);
+        if (std::find(anim_.pinned.begin(), anim_.pinned.end(), id) != anim_.pinned.end()) return k;
+    }
     k.show = false;
     if (!onion || anim_.playFrame >= 0 || anim_.onionCount <= 0) return k;
     const int d = std::abs(f - current);

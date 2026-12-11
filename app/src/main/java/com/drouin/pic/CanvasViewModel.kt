@@ -1452,8 +1452,9 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         val audioOffsetMs: Int = 0,              // where in the sound the animation starts
         val audioMuted: Boolean = false,
         val gifDither: Boolean = false,
+        val pinned: Set<Int> = emptySet(),       // frame item ids shown on every later frame
     )
-    data class FrameInfo(val index: Int, val id: Int, val name: String, val isGroup: Boolean, val hold: Int)
+    data class FrameInfo(val index: Int, val id: Int, val name: String, val isGroup: Boolean, val hold: Int, val pinned: Boolean = false)
 
     val anim = MutableStateFlow(AnimSettings())
     val playing = MutableStateFlow(false)
@@ -1468,7 +1469,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         val ls = _layers.value
         val a = anim.value
         val roots = ls.filter { it.parent == 0 }.reversed()  // the list is top-first
-        _frames.value = roots.mapIndexed { i, l -> FrameInfo(i, l.id, l.name, l.isGroup, (a.holds[l.id] ?: 1).coerceAtLeast(1)) }
+        _frames.value = roots.mapIndexed { i, l -> FrameInfo(i, l.id, l.name, l.isGroup, (a.holds[l.id] ?: 1).coerceAtLeast(1), l.id in a.pinned) }
         // Current frame: the top-level ancestor of the active layer.
         val byId = ls.associateBy { it.id }
         var cur = ls.firstOrNull { it.active }
@@ -1497,6 +1498,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                 audioOffsetMs = o.optInt("audioOffsetMs", 0).coerceAtLeast(0),
                 audioMuted = o.optBoolean("audioMuted"),
                 gifDither = o.optBoolean("gifDither"),
+                pinned = o.optJSONArray("pinned")?.let { arr -> (0 until arr.length()).map { arr.getInt(it) }.toSet() } ?: emptySet(),
             )
         }.getOrDefault(AnimSettings())
         val p = _project.value
@@ -1607,7 +1609,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun pushAnimation(e: Engine? = _engine.value) {
         val a = anim.value
-        e?.setAnimation(a.enabled, if (playing.value) playFrame else -1, a.onionCount, a.onionOpacity, a.onionTint, a.background, a.foreground)
+        e?.setAnimation(a.enabled, if (playing.value) playFrame else -1, a.onionCount, a.onionOpacity, a.onionTint, a.background, a.foreground,
+            a.pinned.toIntArray())
         _frame.value++
     }
 
@@ -1625,6 +1628,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             put("holds", org.json.JSONObject().apply { a.holds.forEach { (id, n) -> if (n > 1) put(id.toString(), n) } })
             put("audioName", a.audioName); put("audioOffsetMs", a.audioOffsetMs); put("audioMuted", a.audioMuted)
             put("gifDither", a.gifDither)
+            put("pinned", org.json.JSONArray(a.pinned.toList()))
         })
         e.meta = root.toString()
         markDirty()
@@ -1670,6 +1674,12 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     fun moveFrame(from: Int, to: Int) {
         val e = _engine.value ?: return
         if (e.moveFrame(from, to)) afterEdit()
+    }
+
+    /** Pins a frame: it stays visible on every frame after it (and in playback/export). */
+    fun setPinned(i: Int, on: Boolean) {
+        val f = _frames.value.getOrNull(i) ?: return
+        updateAnimation { a -> a.copy(pinned = if (on) a.pinned + f.id else a.pinned - f.id) }
     }
 
     fun setHold(i: Int, n: Int) {

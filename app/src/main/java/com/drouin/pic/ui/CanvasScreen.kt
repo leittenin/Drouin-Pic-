@@ -1069,6 +1069,9 @@ private fun AnimTimeline(vm: CanvasViewModel, panel: Panel, setPanel: (Panel) ->
                         contentAlignment = Alignment.Center,
                     ) {
                         thumbs[f.id]?.let { androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize().padding(2.dp)) }
+                        if (f.pinned) Box(Modifier.align(Alignment.TopStart).padding(2.dp).size(16.dp).clip(CircleShape).background(Dp.AccentGradient), contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(Color.White))
+                        }
                         if (f.hold > 1) Box(Modifier.align(Alignment.TopEnd).padding(2.dp).clip(RoundedCornerShape(5.dp)).background(Dp.Accent).padding(horizontal = 4.dp)) {
                             BasicText("×${f.hold}", style = Dp.small.copy(color = Dp.OnAccent))
                         }
@@ -1099,6 +1102,7 @@ private fun AnimFramePanel(vm: CanvasViewModel, onDone: () -> Unit) {
     val f = frames.getOrNull(current) ?: return
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         BasicText("Quadro ${f.index + 1} de ${frames.size}" + if (f.isGroup) " · grupo" else "", style = Dp.title)
+        ToggleRow("Fixar quadro (continua visível nos quadros seguintes)", f.pinned) { vm.setPinned(f.index, it) }
         PillSlider("Duração", (f.hold - 1) / 23f, if (f.hold == 1) "1 quadro" else "${f.hold} quadros · %.2f s".format(f.hold.toFloat() / fps),
             { vm.setHold(f.index, 1 + (it * 23).roundToInt()) })
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1116,73 +1120,87 @@ private fun AnimFramePanel(vm: CanvasViewModel, onDone: () -> Unit) {
 @Composable
 private fun AnimSettingsPanel(vm: CanvasViewModel) {
     val a by vm.anim.collectAsState()
+    var tab by remember { mutableStateOf(0) }
     var exportFmt by remember { mutableStateOf(CanvasViewModel.AnimExport.GIF) }
     var gifSize by remember { mutableStateOf(720) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
         if (uri != null) vm.exportAnimation(exportFmt, gifSize, uri)
     }
+    // Short on purpose: the drawing stays visible above, so every change shows right away.
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        BasicText("Animação", style = Dp.title)
-        ToggleRow("Modo animação", a.enabled) { vm.setAnimationEnabled(it) }
-        Segmented(CanvasViewModel.PlayMode.entries.map { it.label }, a.mode.ordinal, { i -> vm.updateAnimation { it.copy(mode = CanvasViewModel.PlayMode.entries[i]) } }, Modifier.fillMaxWidth())
-        PillSlider("Velocidade", (a.fps - 1) / 59f, "${a.fps} quadros/s", { v -> vm.updateAnimation { it.copy(fps = 1 + (v * 59).roundToInt()) } })
-        SectionLabel("Papel vegetal (onion skin)")
-        PillSlider("Quadros vizinhos", a.onionCount / 12f, if (a.onionCount == 0) "desligado" else "${a.onionCount} antes e depois",
-            { v -> vm.updateAnimation { it.copy(onionCount = (v * 12).roundToInt()) } })
-        if (a.onionCount > 0) {
-            PillSlider("Opacidade", a.onionOpacity, pct(a.onionOpacity), { v -> vm.updateAnimation { it.copy(onionOpacity = v) } })
-            ToggleRow("Cores (anteriores vermelho, próximos verde)", a.onionTint) { on -> vm.updateAnimation { it.copy(onionTint = on) } }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BasicText("Animação", style = Dp.title, modifier = Modifier.weight(1f))
+            ToggleRow("Ligada", a.enabled, Modifier.width(150.dp)) { vm.setAnimationEnabled(it) }
         }
-        ToggleRow("Primeiro quadro é o fundo", a.background) { on -> vm.updateAnimation { it.copy(background = on) } }
-        ToggleRow("Último quadro fica na frente", a.foreground) { on -> vm.updateAnimation { it.copy(foreground = on) } }
-        SectionLabel("Som")
-        val audioMs by vm.audioDurationMs.collectAsState()
-        val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.importAudio(uri) }
-        if (a.audioName.isEmpty()) {
-            SmallButton("Adicionar som (MP3, M4A, WAV, OGG…)", Modifier.fillMaxWidth()) { audioPicker.launch(arrayOf("audio/*")) }
-        } else {
-            BasicText("${a.audioName}" + if (audioMs > 0) " · %d:%02d".format(audioMs / 60000, (audioMs / 1000) % 60) else "", style = Dp.label, maxLines = 1, modifier = Modifier.padding(start = 4.dp))
-            if (audioMs > 0) PillSlider("Começar o som em", a.audioOffsetMs.toFloat() / audioMs, "%.1f s".format(a.audioOffsetMs / 1000f),
-                { v -> vm.updateAnimation { it.copy(audioOffsetMs = (v * audioMs).roundToInt()) } })
-            ToggleRow("Silenciar", a.audioMuted) { on -> vm.updateAnimation { it.copy(audioMuted = on) } }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallButton("Trocar som", Modifier.weight(1f)) { audioPicker.launch(arrayOf("audio/*")) }
-                SmallButton("Remover som", Modifier.weight(1f)) { vm.removeAudio() }
+        Segmented(listOf("Tocar", "Papel vegetal", "Som", "Exportar"), tab, { tab = it }, Modifier.fillMaxWidth())
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = 210.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when (tab) {
+                0 -> {
+                    Segmented(CanvasViewModel.PlayMode.entries.map { it.label }, a.mode.ordinal, { i -> vm.updateAnimation { it.copy(mode = CanvasViewModel.PlayMode.entries[i]) } }, Modifier.fillMaxWidth())
+                    PillSlider("Velocidade", (a.fps - 1) / 59f, "${a.fps} quadros/s", { v -> vm.updateAnimation { it.copy(fps = 1 + (v * 59).roundToInt()) } })
+                    ToggleRow("Primeiro quadro é o fundo", a.background) { on -> vm.updateAnimation { it.copy(background = on) } }
+                    ToggleRow("Último quadro fica na frente", a.foreground) { on -> vm.updateAnimation { it.copy(foreground = on) } }
+                    BasicText("Para manter qualquer quadro visível nos seguintes, toque nele na linha do tempo e use \"Fixar quadro\".", style = Dp.small)
+                }
+                1 -> {
+                    PillSlider("Quadros vizinhos", a.onionCount / 12f, if (a.onionCount == 0) "desligado" else "${a.onionCount} antes e depois",
+                        { v -> vm.updateAnimation { it.copy(onionCount = (v * 12).roundToInt()) } })
+                    if (a.onionCount > 0) {
+                        PillSlider("Opacidade", a.onionOpacity, pct(a.onionOpacity), { v -> vm.updateAnimation { it.copy(onionOpacity = v) } })
+                        ToggleRow("Cores (antes vermelho, depois verde)", a.onionTint) { on -> vm.updateAnimation { it.copy(onionTint = on) } }
+                    }
+                }
+                2 -> {
+                    val audioMs by vm.audioDurationMs.collectAsState()
+                    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.importAudio(uri) }
+                    if (a.audioName.isEmpty()) {
+                        SmallButton("Adicionar som (MP3, M4A, WAV…)", Modifier.fillMaxWidth()) { audioPicker.launch(arrayOf("audio/*")) }
+                    } else {
+                        BasicText(a.audioName + if (audioMs > 0) " · %d:%02d".format(audioMs / 60000, (audioMs / 1000) % 60) else "", style = Dp.label, maxLines = 1, modifier = Modifier.padding(start = 4.dp))
+                        if (audioMs > 0) PillSlider("Começar o som em", a.audioOffsetMs.toFloat() / audioMs, "%.1f s".format(a.audioOffsetMs / 1000f),
+                            { v -> vm.updateAnimation { it.copy(audioOffsetMs = (v * audioMs).roundToInt()) } })
+                        ToggleRow("Silenciar", a.audioMuted) { on -> vm.updateAnimation { it.copy(audioMuted = on) } }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SmallButton("Trocar som", Modifier.weight(1f)) { audioPicker.launch(arrayOf("audio/*")) }
+                            SmallButton("Remover som", Modifier.weight(1f)) { vm.removeAudio() }
+                        }
+                    }
+                    BasicText("Toca junto ao reproduzir (recomeça a cada volta) e entra no MP4. GIF não tem som.", style = Dp.small)
+                }
+                else -> {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CanvasViewModel.AnimExport.entries.forEach { f -> Chip(f.label, selected = f == exportFmt) { exportFmt = f } }
+                    }
+                    if (exportFmt == CanvasViewModel.AnimExport.GIF) {
+                        Segmented(listOf("480 px", "720 px", "1080 px"), when (gifSize) { 480 -> 0; 1080 -> 2; else -> 1 }, { gifSize = listOf(480, 720, 1080)[it] }, Modifier.fillMaxWidth())
+                        ToggleRow("Suavizar degradês (pontilhado)", a.gifDither) { on -> vm.updateAnimation { it.copy(gifDither = on) } }
+                    }
+                    BasicText(
+                        when (exportFmt) {
+                            CanvasViewModel.AnimExport.GIF -> "Repete sozinho em qualquer lugar (redes, mensagens). Até 256 cores."
+                            CanvasViewModel.AnimExport.MP4 -> "Vídeo nítido e leve. Em modo repetir, repete até durar uns 6 segundos."
+                            CanvasViewModel.AnimExport.PNG -> "Cada quadro em tamanho cheio, para editar em outro programa."
+                        }, style = Dp.small,
+                    )
+                    SmallButton("Exportar animação", Modifier.fillMaxWidth(), accent = true) { launcher.launch(vm.animationFileName(exportFmt)) }
+                    val st by vm.state.collectAsState()
+                    val frameCount = vm.frames.collectAsState().value.size
+                    val perFrameMb = st.canvasWidth.toLong() * st.canvasHeight * 4 / (1024f * 1024f)
+                    val heavy = perFrameMb > 30f || perFrameMb * frameCount > 1200f
+                    BasicText(
+                        "Cada quadro todo pintado ocupa até %.0f MB de memória (traços finos ocupam bem menos).".format(perFrameMb) +
+                            if (heavy) " Tela grande para animar: para muitos quadros, prefira até Full HD (1920×1080)." else "",
+                        style = Dp.small.copy(color = if (heavy) Dp.Danger else Dp.TextMuted),
+                    )
+                }
             }
         }
-        BasicText("O som toca junto ao reproduzir (recomeça a cada volta) e entra no vídeo MP4. GIF não tem som.", style = Dp.small)
-        SectionLabel("Exportar")
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            CanvasViewModel.AnimExport.entries.forEach { f -> Chip(f.label, selected = f == exportFmt) { exportFmt = f } }
-        }
-        if (exportFmt == CanvasViewModel.AnimExport.GIF) {
-            Segmented(listOf("480 px", "720 px", "1080 px"), when (gifSize) { 480 -> 0; 1080 -> 2; else -> 1 }, { gifSize = listOf(480, 720, 1080)[it] }, Modifier.fillMaxWidth())
-            ToggleRow("Suavizar degradês (pontilhado)", a.gifDither) { on -> vm.updateAnimation { it.copy(gifDither = on) } }
-        }
-        BasicText(
-            when (exportFmt) {
-                CanvasViewModel.AnimExport.GIF -> "Repete sozinho em qualquer lugar (redes, mensagens). Até 256 cores."
-                CanvasViewModel.AnimExport.MP4 -> "Vídeo nítido e leve. Em modo repetir, a animação se repete até durar uns 6 segundos."
-                CanvasViewModel.AnimExport.PNG -> "Cada quadro em tamanho cheio, para editar em outro programa."
-            }, style = Dp.small,
-        )
-        SmallButton("Exportar animação", Modifier.fillMaxWidth(), accent = true) { launcher.launch(vm.animationFileName(exportFmt)) }
-        // Memory: every filled frame keeps full-size pixels in RAM.
-        val st by vm.state.collectAsState()
-        val frameCount = vm.frames.collectAsState().value.size
-        val perFrameMb = st.canvasWidth.toLong() * st.canvasHeight * 4 / (1024f * 1024f)
-        val heavy = perFrameMb > 30f || perFrameMb * frameCount > 1200f
-        BasicText(
-            "Cada quadro todo pintado ocupa até %.0f MB de memória (traços finos ocupam bem menos).".format(perFrameMb) +
-                if (heavy) " Esta tela é grande para animar: para muitos quadros, prefira até Full HD (1920×1080)." else "",
-            style = Dp.small.copy(color = if (heavy) Dp.Danger else Dp.TextMuted),
-        )
     }
 }
 
-// ------------------------------------------------------------------ guides on the canvas
-
-/** Draggable dots for vanishing points or the selected comic panel's corners and edges. */
 @Composable
 private fun GuideHandles(vm: CanvasViewModel) {
     val tick by vm.guideTick.collectAsState()

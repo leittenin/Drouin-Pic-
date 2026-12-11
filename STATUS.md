@@ -2,6 +2,14 @@
 
 Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
+## 0.11.6 — Animação: painel compacto e quadro fixo
+
+- Configurações da animação em abas (Tocar · Papel vegetal · Som · Exportar), com altura limitada e rolagem: o desenho fica visível acima e cada ajuste aparece na hora; nada mais fica cortado no fim do painel
+- Fixar quadro: qualquer quadro pode ficar visível em todos os quadros seguintes (inclusive ao tocar e exportar); marcado com um ponto na linha do tempo
+- Motor: 550 verificações (quadro fixo aparece depois, não antes)
+
+## 0.11.5 — Miniaturas de óleo sem faixa cinza
+
 ## 0.11.4 — Miniaturas dos pincéis de óleo
 
 - As miniaturas de óleo e borrar usavam uma faixa laranja (cor antiga do app) para mostrar a mistura: agora usam a mesma cor branca dos outros pincéis (sem faixa por baixo nos de tinta úmida; faixa branca sólida só nos de borrar, que só arrastam a tinta que já existe)

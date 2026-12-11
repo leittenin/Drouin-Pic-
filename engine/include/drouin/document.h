@@ -116,6 +116,9 @@ struct Animation {
     bool onionTint = true;       // previous frames red, next frames green
     bool firstIsBackground = false;  // frame 0 always visible underneath
     bool lastIsForeground = false;   // last frame always visible on top
+    // Pinned frames (top-level item ids): shown in full on themselves and on every frame
+    // after them, so e.g. a pinned first frame stays visible while drawing the next ones.
+    std::vector<uint32_t> pinned;
 };
 
 // A comic panel on the page, in canvas pixels.

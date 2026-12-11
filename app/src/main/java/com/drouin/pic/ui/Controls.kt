@@ -185,11 +185,11 @@ fun ActionRow(label: String, enabled: Boolean = true, onClick: () -> Unit) {
 
 /** Menu row with an on/off switch drawn in the app's own style. */
 @Composable
-fun ToggleRow(label: String, checked: Boolean, onToggle: (Boolean) -> Unit) {
+fun ToggleRow(label: String, checked: Boolean, modifier: Modifier = Modifier.fillMaxWidth(), onToggle: (Boolean) -> Unit) {
     val toggle by rememberUpdatedState(onToggle)
     val on by rememberUpdatedState(checked)
     Row(
-        Modifier.fillMaxWidth().height(46.dp).pressable(pressedScale = 0.97f) { toggle(!on) }
+        modifier.height(46.dp).pressable(pressedScale = 0.97f) { toggle(!on) }
             .clip(RoundedCornerShape(14.dp))
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,

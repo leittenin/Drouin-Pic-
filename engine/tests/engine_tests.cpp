@@ -1069,6 +1069,19 @@ static void testAnimation() {
     CHECK(k1.show && k1.opacity < 0.5f && k1.tint[3] > 0 && k1.tint[1] > k1.tint[0]);  // after = green
     CHECK(!k2.show);
     CHECK(!doc.frameLook(1, 3, 0, false).show);
+    // Pinned frame: stays on the frames after it, not on the ones before.
+    {
+        Animation pa; pa.enabled = true; pa.pinned = {doc.frameItemId(0)};
+        doc.setAnimation(pa);
+        doc.selectFrame(2);
+        CHECK(doc.samplePixel(100, 100).r > 0.9f && doc.samplePixel(100, 100).g < 0.1f);  // frame 0 (red) shows on frame 2
+        CHECK(doc.samplePixel(200, 100).b > 0.9f);                                          // with frame 2's own drawing
+        pa.pinned = {doc.frameItemId(2)};
+        doc.setAnimation(pa);
+        doc.selectFrame(0);
+        CHECK(doc.samplePixel(200, 100).r > 0.9f && doc.samplePixel(200, 100).g > 0.9f);  // a later pinned frame doesn't show earlier
+        doc.setAnimation(a);
+    }
     // Move frame 2 to the front: it becomes frame 0.
     const uint32_t blueId = doc.frameItemId(2);
     CHECK(doc.moveFrame(2, 0));
