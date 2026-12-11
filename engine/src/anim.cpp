@@ -10,6 +10,7 @@ void Document::setAnimation(const Animation& a) {
     anim_ = a;
     anim_.onionCount = std::clamp(anim_.onionCount, 0, 12);
     anim_.onionOpacity = std::clamp(anim_.onionOpacity, 0.0f, 1.0f);
+    anim_.pinnedOpacity = std::clamp(anim_.pinnedOpacity, 0.05f, 1.0f);
     ++animGen_;
 }
 
@@ -62,9 +63,11 @@ FrameLook Document::frameLook(int f, int count, int current, bool onion) const {
     const bool pinned = f < current && !anim_.pinned.empty() &&
                         std::find(anim_.pinned.begin(), anim_.pinned.end(), frameItemId(f)) != anim_.pinned.end();
     if (pinned) {
-        // A pinned frame is a reference: faded like the nearest onion skin, at any distance.
+        // A pinned frame is a reference: the whole frame evenly faded, in its own colours
+        // (no onion tint), at any distance.
         k.show = true;
-        k.opacity = std::max(0.15f, anim_.onionOpacity);
+        k.opacity = anim_.pinnedOpacity;
+        return k;
     } else {
         if (anim_.onionCount <= 0 || d > anim_.onionCount) return k;
         k.show = true;

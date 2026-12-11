@@ -63,7 +63,7 @@ internal object NativeEngine {
     external fun nativeFlatten(handle: Long, withPaper: Boolean): IntArray?
     external fun nativeExport(handle: Long, format: Int, path: String, dpi: Float): Boolean
     external fun nativeSetAnimation(handle: Long, enabled: Boolean, playFrame: Int, onionCount: Int, onionOpacity: Float,
-                                    tint: Boolean, background: Boolean, foreground: Boolean, pinned: IntArray)
+                                    tint: Boolean, background: Boolean, foreground: Boolean, pinned: IntArray, pinnedOpacity: Float)
     external fun nativeFrameAction(handle: Long, action: Int, a: Int, b: Int): Int
     external fun nativeCurrentFrame(handle: Long): Int
     external fun nativeGetMeta(handle: Long): ByteArray
@@ -223,8 +223,8 @@ class Engine private constructor(private val handle: Long) {
 
     // ---- animation (frames = top-level layers/groups, bottom first)
     fun setAnimation(enabled: Boolean, playFrame: Int, onionCount: Int, onionOpacity: Float, tint: Boolean, background: Boolean,
-                     foreground: Boolean, pinned: IntArray = IntArray(0)) =
-        NativeEngine.nativeSetAnimation(handle, enabled, playFrame, onionCount, onionOpacity, tint, background, foreground, pinned)
+                     foreground: Boolean, pinned: IntArray = IntArray(0), pinnedOpacity: Float = 0.25f) =
+        NativeEngine.nativeSetAnimation(handle, enabled, playFrame, onionCount, onionOpacity, tint, background, foreground, pinned, pinnedOpacity)
     fun newFrame() = NativeEngine.nativeFrameAction(handle, 0, 0, 0) == 1
     fun selectFrame(f: Int) = NativeEngine.nativeFrameAction(handle, 1, f, 0) == 1
     fun moveFrame(from: Int, to: Int) = NativeEngine.nativeFrameAction(handle, 2, from, to) == 1

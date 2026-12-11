@@ -1147,6 +1147,8 @@ private fun AnimSettingsPanel(vm: CanvasViewModel) {
                     BasicText("Para usar um quadro como referência nos seguintes, toque nele na linha do tempo e use \"Fixar como referência\": ele aparece apagado, como o papel vegetal, enquanto você desenha.", style = Dp.small)
                 }
                 1 -> {
+                    PillSlider("Opacidade da referência", (a.pinnedOpacity - 0.05f) / 0.95f, pct(a.pinnedOpacity),
+                        { v -> vm.updateAnimation { it.copy(pinnedOpacity = 0.05f + v * 0.95f) } })
                     PillSlider("Quadros vizinhos", a.onionCount / 12f, if (a.onionCount == 0) "desligado" else "${a.onionCount} antes e depois",
                         { v -> vm.updateAnimation { it.copy(onionCount = (v * 12).roundToInt()) } })
                     if (a.onionCount > 0) {

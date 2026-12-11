@@ -2,6 +2,10 @@
 
 Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
+## 0.11.8 — Quadro de referência
+
+- O quadro fixado como referência aparece por inteiro e por igual apagado (25% por padrão), nas cores dele, sem o tom vermelho do papel vegetal; ajuste "Opacidade da referência" na aba Papel vegetal
+
 ## 0.11.6 — Animação: painel compacto e quadro fixo
 
 - Configurações da animação em abas (Tocar · Papel vegetal · Som · Exportar), com altura limitada e rolagem: o desenho fica visível acima e cada ajuste aparece na hora; nada mais fica cortado no fim do painel

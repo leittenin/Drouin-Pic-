@@ -119,6 +119,7 @@ struct Animation {
     // Pinned frames (top-level item ids): drawing references. Shown faded, like an onion
     // skin, on every frame after them however far, while drawing (not in playback/export).
     std::vector<uint32_t> pinned;
+    float pinnedOpacity = 0.25f;     // the whole reference frame, evenly, in its own colours
 };
 
 // A comic panel on the page, in canvas pixels.

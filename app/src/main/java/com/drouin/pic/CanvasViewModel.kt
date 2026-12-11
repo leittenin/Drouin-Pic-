@@ -1453,6 +1453,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         val audioMuted: Boolean = false,
         val gifDither: Boolean = false,
         val pinned: Set<Int> = emptySet(),       // frame item ids shown on every later frame
+        val pinnedOpacity: Float = 0.25f,        // how faded the reference frames look
     )
     data class FrameInfo(val index: Int, val id: Int, val name: String, val isGroup: Boolean, val hold: Int, val pinned: Boolean = false)
 
@@ -1499,6 +1500,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
                 audioMuted = o.optBoolean("audioMuted"),
                 gifDither = o.optBoolean("gifDither"),
                 pinned = o.optJSONArray("pinned")?.let { arr -> (0 until arr.length()).map { arr.getInt(it) }.toSet() } ?: emptySet(),
+                pinnedOpacity = o.optDouble("pinnedOpacity", 0.25).toFloat().coerceIn(0.05f, 1f),
             )
         }.getOrDefault(AnimSettings())
         val p = _project.value
@@ -1610,7 +1612,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     private fun pushAnimation(e: Engine? = _engine.value) {
         val a = anim.value
         e?.setAnimation(a.enabled, if (playing.value) playFrame else -1, a.onionCount, a.onionOpacity, a.onionTint, a.background, a.foreground,
-            a.pinned.toIntArray())
+            a.pinned.toIntArray(), a.pinnedOpacity)
         _frame.value++
     }
 
@@ -1628,7 +1630,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
             put("holds", org.json.JSONObject().apply { a.holds.forEach { (id, n) -> if (n > 1) put(id.toString(), n) } })
             put("audioName", a.audioName); put("audioOffsetMs", a.audioOffsetMs); put("audioMuted", a.audioMuted)
             put("gifDither", a.gifDither)
-            put("pinned", org.json.JSONArray(a.pinned.toList()))
+            put("pinned", org.json.JSONArray(a.pinned.toList())); put("pinnedOpacity", a.pinnedOpacity.toDouble())
         })
         e.meta = root.toString()
         markDirty()

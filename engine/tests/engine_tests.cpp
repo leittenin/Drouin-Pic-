@@ -1075,7 +1075,11 @@ static void testAnimation() {
         Animation pa; pa.enabled = true; pa.onionCount = 0; pa.onionOpacity = 0.4f; pa.pinned = {doc.frameItemId(0)};
         doc.setAnimation(pa);
         FrameLook lk = doc.frameLook(0, 3, 2, true);
-        CHECK(lk.show && lk.opacity > 0.3f && lk.opacity < 0.5f);
+        CHECK(lk.show && std::fabs(lk.opacity - 0.25f) < 0.001f && lk.tint[3] == 0.0f);  // evenly faded, own colours
+        pa.onionCount = 2; pa.onionTint = true; doc.setAnimation(pa);
+        lk = doc.frameLook(0, 3, 2, true);
+        CHECK(std::fabs(lk.opacity - 0.25f) < 0.001f && lk.tint[3] == 0.0f);              // even when also an onion neighbour
+        pa.onionCount = 0; doc.setAnimation(pa);
         CHECK(!doc.frameLook(0, 3, 2, false).show);            // not in export/eyedropper
         pa.pinned = {doc.frameItemId(2)};
         doc.setAnimation(pa);

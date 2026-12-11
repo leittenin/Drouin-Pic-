@@ -1096,7 +1096,8 @@ Java_com_drouin_pic_engine_NativeEngine_nativeCaptureFrame(JNIEnv* env, jobject,
 JNIEXPORT void JNICALL
 Java_com_drouin_pic_engine_NativeEngine_nativeSetAnimation(JNIEnv* env, jobject, jlong h, jboolean enabled, jint playFrame,
                                                            jint onionCount, jfloat onionOpacity, jboolean tint,
-                                                           jboolean background, jboolean foreground, jintArray pinned) {
+                                                           jboolean background, jboolean foreground, jintArray pinned,
+                                                           jfloat pinnedOpacity) {
     auto* c = ctx(h);
     std::lock_guard<std::mutex> lock(c->docMutex);
     c->drainLocked();
@@ -1108,6 +1109,7 @@ Java_com_drouin_pic_engine_NativeEngine_nativeSetAnimation(JNIEnv* env, jobject,
     a.onionTint = tint;
     a.firstIsBackground = background;
     a.lastIsForeground = foreground;
+    a.pinnedOpacity = pinnedOpacity;
     if (pinned) {
         std::vector<jint> ids(static_cast<size_t>(env->GetArrayLength(pinned)));
         env->GetIntArrayRegion(pinned, 0, jsize(ids.size()), ids.data());
