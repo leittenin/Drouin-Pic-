@@ -2,6 +2,18 @@
 
 Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
+## 0.12.0 — Novo visual "Grafite"
+
+Identidade tirada do lápis, a ferramenta mais básica de quem desenha:
+- Cores: cinza grafite em graus (8B ao redor da tela, 4B nos painéis, 2B nos controles) em vez do azul quase preto; texto cor de papel; um único destaque, o amarelo do corpo do lápis, sólido, só no que está ativo ou na ação principal. Saíram todos os degradês rosa/violeta e brilhos decorativos. Rosa de borracha só para apagar/gravar
+- Tipografia própria embutida no app (licença OFL, em docs/licenses): Bitter (serifa de laje, como o carimbo de um lápis) nos títulos e DM Sans no resto; antes era a fonte do sistema
+- Cantos por hierarquia: painéis 20, controles 12, marcas pequenas 8
+- Ferramenta ativa: bloco amarelo sólido; controles deslizantes com faixa em grafite e marcador amarelo; chave liga/desliga amarela
+- Galeria: "Nova tela" é uma folha em branco; cartões sem moldura; data em "Editado em"; sem animação automática de entrada (movimento só responde ao toque)
+- Painéis no celular: alça no topo — toque ou puxe para baixo para fechar
+- Menu Visualização organizado em grupos (Visualização, Conforto para os olhos, Traço, App, Projeto)
+- Ícone do app, fundo de abertura, área de trabalho do OpenGL e guias (eixos, quadro selecionado) nas novas cores
+
 ## 0.11.8 — Quadro de referência
 
 - O quadro fixado como referência aparece por inteiro e por igual apagado (25% por padrão), nas cores dele, sem o tom vermelho do papel vegetal; ajuste "Opacidade da referência" na aba Papel vegetal

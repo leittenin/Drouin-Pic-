@@ -771,13 +771,13 @@ void GlRenderer::drawGuides(const Document& doc, const float m[9], float zoom) {
         glDrawArrays(GL_LINES, 0, GLsizei(v.size() / 3));
     };
     drawSet(grid, 0.45f, 0.62f, 1.0f, 0.28f);
-    drawSet(axes, 1.0f, 0.31f, 0.55f, 0.85f);  // aurora pink
+    drawSet(axes, 0.95f, 0.72f, 0.02f, 0.85f);  // pencil yellow
     drawSet(persp[0], 0.30f, 0.75f, 1.0f, 0.30f);  // one colour per vanishing point
     drawSet(persp[1], 0.65f, 0.45f, 1.0f, 0.30f);
     drawSet(persp[2], 0.35f, 0.90f, 0.60f, 0.30f);
     drawSet(horizon, 1.0f, 0.65f, 0.35f, 0.85f);
     drawSet(panels, 0.30f, 0.75f, 1.0f, 0.9f);
-    drawSet(panelSel, 1.0f, 0.31f, 0.55f, 1.0f);
+    drawSet(panelSel, 0.95f, 0.72f, 0.02f, 1.0f);
     glUniform4f(uLineSolid_, 0, 0, 0, 0);
 }
 
@@ -820,7 +820,7 @@ int GlRenderer::draw(Document& doc, const ViewTransform& view, double timeMs) {
     }
     glViewport(0, 0, width_, height_);
     if (capturing_) glClearColor(0.93f, 0.93f, 0.92f, 1.0f);  // recording: neutral around the paper
-    else glClearColor(0.055f, 0.059f, 0.086f, 1.0f);  // workspace (Dp.Workspace)
+    else glClearColor(0.149f, 0.157f, 0.173f, 1.0f);  // workspace (Dp.Workspace, graphite 8B)
     glClear(GL_COLOR_BUFFER_BIT);
     glBindVertexArray(vao_);
     glEnable(GL_BLEND);

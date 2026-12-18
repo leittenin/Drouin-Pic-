@@ -69,6 +69,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -333,27 +334,28 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                 Modifier.statusBarsPadding().padding(top = 52.dp, start = 12.dp, end = 12.dp)
                     .widthIn(max = 360.dp).fillMaxWidth()
                     .heightIn(max = 560.dp)
-                    .glass(RoundedCornerShape(22.dp))
+                    .glass(RoundedCornerShape(Dp.R.lg))
                     .verticalScroll(rememberScrollState())
                     .padding(8.dp),
             ) {
+                MenuGroup("Visualização", first = true)
                 ActionRow("Ajustar à tela") { vm.viewAction(ViewAction.Fit); panel = Panel.None }
                 ActionRow("Tamanho real (100%)") { vm.viewAction(ViewAction.Zoom100); panel = Panel.None }
                 ActionRow("Zerar rotação", enabled = state.rotationRad != 0f) { vm.viewAction(ViewAction.ResetRotation) }
                 ToggleRow("Espelhar visualização", state.mirrored) { vm.toggleMirror() }
-                ToggleRow("Predição do traço", state.prediction) { vm.setPrediction(it) }
-                val statsOn by vm.showStats.collectAsState()
-                ToggleRow("Mostrar desempenho", statsOn) { vm.setShowStats(it) }
                 val grid by vm.gridSpacing.collectAsState()
                 ToggleRow("Grade", grid > 0) { vm.setGrid(if (it) 200 else 0) }
                 if (grid > 0) PillSlider("Espaço da grade", (grid - 25f) / 975f, "$grid px", { vm.setGrid((25 + it * 975).roundToInt()) })
                 val dim by vm.paperDim.collectAsState()
                 val warm by vm.paperWarm.collectAsState()
-                BasicText("Conforto para os olhos (só na tela)", style = Dp.small, modifier = Modifier.padding(start = 12.dp, top = 6.dp))
+                MenuGroup("Conforto para os olhos")
+                BasicText("Muda só o que aparece na tela, não o desenho.", style = Dp.small, modifier = Modifier.padding(start = 14.dp, bottom = 4.dp))
                 PillSlider("Escurecer o papel", dim / 0.6f, if (dim < 0.01f) "desligado" else pct(dim / 0.6f), { vm.setPaperComfort(dim = it * 0.6f) })
                 PillSlider("Papel morno", warm, if (warm < 0.01f) "desligado" else pct(warm), { vm.setPaperComfort(warm = it) })
                 val qs by vm.quickShapeMode.collectAsState()
-                BasicText("Correção de formas", style = Dp.small, modifier = Modifier.padding(start = 12.dp, top = 6.dp))
+                MenuGroup("Traço")
+                ToggleRow("Predição do traço", state.prediction) { vm.setPrediction(it) }
+                BasicText("Correção de formas", style = Dp.small, modifier = Modifier.padding(start = 14.dp, top = 6.dp, bottom = 4.dp))
                 Segmented(listOf("Desligada", "Segurar no fim", "Automática"), qs, { vm.setQuickShapeMode(it) }, Modifier.fillMaxWidth().padding(horizontal = 4.dp))
                 BasicText(
                     when (qs) {
@@ -363,11 +365,15 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                     },
                     style = Dp.small, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 )
+                MenuGroup("App")
                 val hapticsOn by vm.haptics.collectAsState()
                 ToggleRow("Vibração ao tocar", hapticsOn) { vm.setHaptics(it) }
                 val right by vm.toolsOnRight.collectAsState()
                 ToggleRow("Ferramentas à direita (tablet)", right) { vm.setToolsOnRight(it) }
+                val statsOn by vm.showStats.collectAsState()
+                ToggleRow("Mostrar desempenho", statsOn) { vm.setShowStats(it) }
                 ActionRow("Tela cheia") { panel = Panel.None; onImmersiveChange(true) }
+                MenuGroup("Projeto")
                 ActionRow("Exportar…") { panel = Panel.Export }
                 ActionRow("Gravação do processo…") { panel = Panel.Record }
                 ActionRow("Voltar à galeria") { panel = Panel.None; vm.closeProject() }
@@ -436,12 +442,28 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                 val top = with(density) { 96.dp.toPx() }
                 vm.fitAbovePanel(top, guidePanelTop - with(density) { 12.dp.toPx() })
             }
-            val panelBox: @Composable (Modifier) -> Unit = { m ->
-                Box(
+            val panelBox: @Composable (Modifier, Boolean) -> Unit = { m, handle ->
+                Column(
                     m.glass(RoundedCornerShape(Dp.R.lg))
                         .onGloballyPositioned { if (editingGuides) guidePanelTop = it.positionInRoot().y }
-                        .padding(14.dp),
+                        .padding(start = 14.dp, end = 14.dp, bottom = 14.dp, top = if (handle) 0.dp else 14.dp),
                 ) {
+                    // Phone sheets: a grab handle; tap it or pull it down to close the panel.
+                    if (handle) {
+                        var pulled by remember { mutableStateOf(0f) }
+                        Box(
+                            Modifier.fillMaxWidth().height(22.dp)
+                                .pointerInput(Unit) { detectTapGestures { panel = Panel.None } }
+                                .pointerInput(Unit) {
+                                    androidx.compose.foundation.gestures.detectVerticalDragGestures(
+                                        onDragStart = { pulled = 0f },
+                                        onDragEnd = { if (pulled > 40.dp.toPx()) panel = Panel.None; pulled = 0f },
+                                        onDragCancel = { pulled = 0f },
+                                    ) { ch, dy -> ch.consume(); pulled += dy }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) { Box(Modifier.size(36.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(Dp.Hairline)) }
+                    }
                     // Switching panels: the new one rises in while the old one fades out.
                     androidx.compose.animation.AnimatedContent(
                         targetState = panel,
@@ -490,7 +512,7 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                         visible = showPanel,
                         enter = fadeIn() + slideInVertically(animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 500f)) { it / 3 },
                         exit = fadeOut() + slideOutVertically { it / 3 },
-                    ) { panelBox(Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(bottom = 10.dp)) }
+                    ) { panelBox(Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(bottom = 10.dp), true) }
                 }
                 if (!immersive && tool == Tool.Select && panel == Panel.None && !picking) SelectionBar(vm)
                 if (!immersive && tool == Tool.Transform && state.transforming) TransformBar(vm)
@@ -522,7 +544,7 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                 AnimatedVisibility(
                     showPanel, Modifier.align(if (right) Alignment.TopStart else Alignment.TopEnd),
                     enter = fadeIn() + slideInHorizontally { if (right) -it / 3 else it / 3 }, exit = fadeOut(),
-                ) { panelBox(Modifier.statusBarsPadding().padding(top = 52.dp, start = 12.dp, end = 12.dp).width(380.dp)) }
+                ) { panelBox(Modifier.statusBarsPadding().padding(top = 52.dp, start = 12.dp, end = 12.dp).width(380.dp), false) }
             }
         }
 
@@ -990,7 +1012,7 @@ private fun AnimTimeline(vm: CanvasViewModel, panel: Panel, setPanel: (Panel) ->
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(48.dp).clip(CircleShape).background(Dp.AccentGradient).pressable(onClick = { vm.togglePlayback() }),
+            Modifier.size(48.dp).clip(CircleShape).background(Dp.Accent).pressable(onClick = { vm.togglePlayback() }),
             contentAlignment = Alignment.Center,
         ) { GlyphIcon(if (playing) Glyph.Pause else Glyph.Play, Dp.OnAccent) }
         Spacer(Modifier.width(6.dp))
@@ -1069,8 +1091,8 @@ private fun AnimTimeline(vm: CanvasViewModel, panel: Panel, setPanel: (Panel) ->
                         contentAlignment = Alignment.Center,
                     ) {
                         thumbs[f.id]?.let { androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize().padding(2.dp)) }
-                        if (f.pinned) Box(Modifier.align(Alignment.TopStart).padding(2.dp).size(16.dp).clip(CircleShape).background(Dp.AccentGradient), contentAlignment = Alignment.Center) {
-                            Box(Modifier.size(6.dp).clip(CircleShape).background(Color.White))
+                        if (f.pinned) Box(Modifier.align(Alignment.TopStart).padding(2.dp).size(16.dp).clip(CircleShape).background(Dp.Accent), contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(Dp.OnAccent))
                         }
                         if (f.hold > 1) Box(Modifier.align(Alignment.TopEnd).padding(2.dp).clip(RoundedCornerShape(5.dp)).background(Dp.Accent).padding(horizontal = 4.dp)) {
                             BasicText("×${f.hold}", style = Dp.small.copy(color = Dp.OnAccent))
@@ -1301,5 +1323,14 @@ private fun GuideHeader(title: String, compact: Boolean, onToggle: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         BasicText(title, style = Dp.title, modifier = Modifier.weight(1f))
         SmallButton(if (compact) "Expandir ▴" else "Minimizar ▾", Modifier.width(118.dp)) { onToggle() }
+    }
+}
+
+/** Heading for a group of rows in a menu; a hairline separates it from the group above. */
+@Composable
+private fun MenuGroup(title: String, first: Boolean = false) {
+    Column(Modifier.fillMaxWidth()) {
+        if (!first) Box(Modifier.padding(horizontal = 10.dp, vertical = 6.dp).fillMaxWidth().height(1.dp).background(Dp.Hairline))
+        BasicText(title, style = Dp.title.copy(fontSize = 14.sp, color = Dp.TextMuted), modifier = Modifier.padding(start = 14.dp, top = 6.dp, bottom = 2.dp))
     }
 }

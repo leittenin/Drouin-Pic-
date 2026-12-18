@@ -43,7 +43,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -83,13 +82,13 @@ fun GalleryScreen(vm: CanvasViewModel) {
         if (uri != null) vm.importProject(uri)
     }
 
-    Box(Modifier.fillMaxSize().background(Dp.Workspace).background(Dp.Backdrop)) {
+    Box(Modifier.fillMaxSize().background(Dp.Workspace)) {
         Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 16.dp)) {
             Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.Bottom) {
-                        BasicText("Drouin", style = Dp.display.copy(fontSize = 26.sp))
-                        BasicText(" Pic", style = Dp.display.copy(fontSize = 26.sp, brush = Dp.AccentGradientH))
+                        BasicText("Drouin", style = Dp.display.copy(fontSize = 30.sp, lineHeight = 34.sp))
+                        BasicText(" Pic", style = Dp.display.copy(fontSize = 30.sp, lineHeight = 34.sp, color = Dp.Accent))
                     }
                     BasicText(if (projects.isEmpty()) "Seu estúdio de desenho" else "${projects.size} desenho" + if (projects.size == 1) "" else "s", style = Dp.small)
                 }
@@ -100,11 +99,10 @@ fun GalleryScreen(vm: CanvasViewModel) {
                 // "New drawing" is always the first tile, then the drawings, newest first.
                 val tiles: List<ProjectMeta?> = listOf<ProjectMeta?>(null) + projects
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    tiles.chunked(cols).forEachIndexed { r, row ->
+                    tiles.chunked(cols).forEach { row ->
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            row.forEachIndexed { c, p ->
-                                val order = r * cols + c
-                                Entrance(order, Modifier.weight(1f)) {
+                            row.forEach { p ->
+                                                                Box(Modifier.weight(1f)) {
                                     if (p == null) NewTile { creating = true }
                                     else ProjectCard(vm, p, Modifier, onOpen = { vm.openProject(p) }, onMenu = { menuFor = p })
                                 }
@@ -147,37 +145,19 @@ fun GalleryScreen(vm: CanvasViewModel) {
     }
 }
 
-/** Tiles appear one after another: a short rise and fade, staggered by position. */
-@Composable
-private fun Entrance(order: Int, modifier: Modifier, content: @Composable () -> Unit) {
-    val anim = remember { androidx.compose.animation.core.Animatable(0f) }
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(40L * order.coerceAtMost(12))
-        anim.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.75f, stiffness = 300f))
-    }
-    Box(modifier.graphicsLayer {
-        alpha = anim.value.coerceIn(0f, 1f)
-        translationY = (1f - anim.value) * 40f
-        val k = 0.92f + 0.08f * anim.value
-        scaleX = k; scaleY = k
-    }) { content() }
-}
-
-/** The "new drawing" tile: aurora gradient with a plus. */
+/** The "new drawing" tile: a blank sheet of paper with a graphite plus. */
 @Composable
 private fun NewTile(onClick: () -> Unit) {
     Column(Modifier.pressable(pressedScale = 0.95f, onClick = onClick)) {
         Box(
-            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(Dp.R.lg)).background(Dp.AccentGradient),
+            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(Dp.R.md)).background(Dp.Text),
             contentAlignment = Alignment.Center,
         ) {
-            Box(Modifier.size(54.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Color(0x33FFFFFF)), contentAlignment = Alignment.Center) {
-                GlyphIcon(Glyph.Plus, Color.White)
-            }
+            GlyphIcon(Glyph.Plus, Dp.OnAccent, Modifier.size(34.dp))
         }
         Column(Modifier.padding(top = 6.dp, start = 2.dp)) {
             BasicText("Nova tela", style = Dp.label)
-            BasicText("tamanho à sua escolha", style = Dp.small)
+            BasicText("Escolha o tamanho", style = Dp.small)
         }
     }
 }
@@ -193,8 +173,7 @@ private fun ProjectCard(vm: CanvasViewModel, p: ProjectMeta, modifier: Modifier,
     }
     Column(modifier.pressable(pressedScale = 0.96f, onLongPress = onMenu, onClick = onOpen)) {
         Box(
-            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(Dp.R.lg)).background(Dp.SurfaceSunken)
-                .border(1.dp, Dp.GlassEdge, RoundedCornerShape(Dp.R.lg)),
+            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(Dp.R.md)).background(Dp.SurfaceSunken),
             contentAlignment = Alignment.Center,
         ) {
             val t = thumb
@@ -204,7 +183,7 @@ private fun ProjectCard(vm: CanvasViewModel, p: ProjectMeta, modifier: Modifier,
         Row(Modifier.padding(top = 6.dp, start = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 BasicText(p.name, style = Dp.label, maxLines = 1)
-                BasicText("${p.width}×${p.height} · ${SimpleDateFormat("dd/MM HH:mm", Locale("pt", "BR")).format(Date(p.modified))}", style = Dp.small, maxLines = 1)
+                BasicText("Editado em ${SimpleDateFormat("dd/MM, HH:mm", Locale("pt", "BR")).format(Date(p.modified))}", style = Dp.small, maxLines = 1)
             }
             Box(Modifier.size(34.dp).pressable(onClick = onMenu), contentAlignment = Alignment.Center) { GlyphIcon(Glyph.More, Dp.TextMuted) }
         }
@@ -219,8 +198,15 @@ private fun Sheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
                 Modifier.navigationBarsPadding().padding(12.dp).widthIn(max = 480.dp).fillMaxWidth()
                     .glass(RoundedCornerShape(Dp.R.lg))
                     .pointerInput(Unit) { detectTapGestures { } }  // taps inside don't dismiss
-                    .padding(16.dp),
-            ) { content() }
+                    .padding(start = 16.dp, end = 16.dp, bottom = 16.dp, top = 10.dp),
+            ) {
+                Column {
+                    // Grab handle: a sheet reads as something that slides over the gallery.
+                    Box(Modifier.align(Alignment.CenterHorizontally).size(36.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(Dp.Hairline))
+                    Spacer(Modifier.height(12.dp))
+                    content()
+                }
+            }
         }
     }
 }

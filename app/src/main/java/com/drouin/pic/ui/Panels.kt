@@ -98,7 +98,7 @@ fun IconAction(glyph: Glyph, label: String, enabled: Boolean = true, danger: Boo
     val click by rememberUpdatedState(onClick)
     val tint = when { !enabled -> Dp.TextDisabled; danger -> Dp.Danger; else -> Dp.Text }
     Column(
-        Modifier.width(64.dp).pressable(enabled) { click() }.clip(RoundedCornerShape(12.dp))
+        Modifier.width(64.dp).pressable(enabled) { click() }.clip(RoundedCornerShape(Dp.R.md))
             .padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -245,8 +245,8 @@ private fun categoryGlyph(c: String) = when (c) {
 @Composable
 private fun CategoryChip(text: String, selected: Boolean, onClick: () -> Unit) {
     Row(
-        Modifier.pressable(pressedScale = 0.93f, onClick = onClick).clip(RoundedCornerShape(12.dp))
-            .then(if (selected) Modifier.background(Dp.AccentGradientH) else Modifier.background(Dp.Track))
+        Modifier.pressable(pressedScale = 0.93f, onClick = onClick).clip(RoundedCornerShape(Dp.R.md))
+            .then(if (selected) Modifier.background(Dp.Accent) else Modifier.background(Dp.Track))
             .padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -356,11 +356,11 @@ fun SectionLabel(text: String) {
 fun SmallButton(label: String, modifier: Modifier = Modifier, enabled: Boolean = true, accent: Boolean = false, onClick: () -> Unit) {
     val click by rememberUpdatedState(onClick)
     Box(
-        modifier.height(40.dp).pressable(enabled, pressedScale = 0.95f) { click() }.clip(RoundedCornerShape(12.dp))
-            .then(if (accent && enabled) Modifier.background(Dp.AccentGradientH) else Modifier.background(Dp.Track)),
+        modifier.height(40.dp).pressable(enabled, pressedScale = 0.95f) { click() }.clip(RoundedCornerShape(Dp.R.md))
+            .then(if (accent && enabled) Modifier.background(Dp.Accent) else Modifier.background(Dp.Track)),
         contentAlignment = Alignment.Center,
     ) {
-        BasicText(label, style = Dp.label.copy(color = when { !enabled -> Dp.TextDisabled; accent -> Color.White; else -> Dp.Text }))
+        BasicText(label, style = Dp.label.copy(color = when { !enabled -> Dp.TextDisabled; accent -> Dp.OnAccent; else -> Dp.Text }))
     }
 }
 
@@ -369,7 +369,7 @@ fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
     val click by rememberUpdatedState(onClick)
     Box(
         Modifier.pressable(pressedScale = 0.93f) { click() }.clip(RoundedCornerShape(10.dp))
-            .then(if (selected) Modifier.background(Dp.AccentGradientH) else Modifier.background(Dp.Track))
+            .then(if (selected) Modifier.background(Dp.Accent) else Modifier.background(Dp.Track))
             .padding(horizontal = 12.dp, vertical = 7.dp),
     ) { BasicText(text, style = Dp.small.copy(color = if (selected) Dp.OnAccent else Dp.Text)) }
 }
