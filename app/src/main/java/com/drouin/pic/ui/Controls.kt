@@ -199,7 +199,7 @@ fun ToggleRow(label: String, checked: Boolean, modifier: Modifier = Modifier.fil
         val glow by androidx.compose.animation.core.animateFloatAsState(if (checked) 1f else 0f, label = "track")
         Box(
             Modifier.size(40.dp, 24.dp).clip(RoundedCornerShape(12.dp)).background(Dp.Track)
-                .background(Dp.Accent, alpha = glow),
+                .background(Dp.AccentGradientH, alpha = glow),
             contentAlignment = Alignment.CenterStart,
         ) {
             Box(Modifier.padding(start = 3.dp + knob).size(18.dp).clip(CircleShape)

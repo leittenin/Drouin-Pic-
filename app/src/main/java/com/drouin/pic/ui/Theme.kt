@@ -12,7 +12,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontVariation
-import com.drouin.pic.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.ui.Modifier
@@ -70,13 +69,13 @@ object Dp {
 
     // Type
     val Slab = FontFamily(
-        Font(R.font.bitter, FontWeight.Medium, variationSettings = FontVariation.Settings(FontVariation.weight(500))),
-        Font(R.font.bitter, FontWeight.SemiBold, variationSettings = FontVariation.Settings(FontVariation.weight(620))),
+        Font(com.drouin.pic.R.font.bitter, FontWeight.Medium, variationSettings = FontVariation.Settings(FontVariation.weight(500))),
+        Font(com.drouin.pic.R.font.bitter, FontWeight.SemiBold, variationSettings = FontVariation.Settings(FontVariation.weight(620))),
     )
     val Sans = FontFamily(
-        Font(R.font.dm_sans, FontWeight.Normal, variationSettings = FontVariation.Settings(FontVariation.weight(400))),
-        Font(R.font.dm_sans, FontWeight.Medium, variationSettings = FontVariation.Settings(FontVariation.weight(520))),
-        Font(R.font.dm_sans, FontWeight.SemiBold, variationSettings = FontVariation.Settings(FontVariation.weight(620))),
+        Font(com.drouin.pic.R.font.dm_sans, FontWeight.Normal, variationSettings = FontVariation.Settings(FontVariation.weight(400))),
+        Font(com.drouin.pic.R.font.dm_sans, FontWeight.Medium, variationSettings = FontVariation.Settings(FontVariation.weight(520))),
+        Font(com.drouin.pic.R.font.dm_sans, FontWeight.SemiBold, variationSettings = FontVariation.Settings(FontVariation.weight(620))),
     )
     // Scale (1.2 ratio around a 13 sp working size)
     val display = TextStyle(color = Text, fontFamily = Slab, fontSize = 26.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp, lineHeight = 30.sp)

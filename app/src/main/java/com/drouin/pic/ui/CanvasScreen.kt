@@ -21,6 +21,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -455,7 +456,7 @@ private fun Chrome(vm: CanvasViewModel, immersive: Boolean, onImmersiveChange: (
                             Modifier.fillMaxWidth().height(22.dp)
                                 .pointerInput(Unit) { detectTapGestures { panel = Panel.None } }
                                 .pointerInput(Unit) {
-                                    androidx.compose.foundation.gestures.detectVerticalDragGestures(
+                                    detectVerticalDragGestures(
                                         onDragStart = { pulled = 0f },
                                         onDragEnd = { if (pulled > 40.dp.toPx()) panel = Panel.None; pulled = 0f },
                                         onDragCancel = { pulled = 0f },
