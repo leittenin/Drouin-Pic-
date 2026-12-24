@@ -168,7 +168,7 @@ fun BrushPanel(vm: CanvasViewModel) {
             val list = vm.library.all.filter { it.category == cat }
             Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (list.isEmpty()) BasicText(
-                    if (cat == BrushLibrary.CAT_IMPORTED) "Toque em \"Importar pincel\": aceita pincéis do Photoshop (.abr), do Procreate (.brush, .brushset), do Drouin Pic (.dpbrush) e imagens (vira a forma do pincel)."
+                    if (cat == BrushLibrary.CAT_IMPORTED) "Toque em \"Importar pincel\": aceita pincéis do Photoshop (.abr), do Clip Studio (.sut), do Procreate (.brush, .brushset), do Drouin Pic (.dpbrush) e imagens (vira a forma do pincel)."
                     else "Ajuste um pincel e toque em \"Salvar como novo\" para ele aparecer aqui.",
                     style = Dp.small, modifier = Modifier.padding(8.dp))
                 list.chunked(2).forEach { row ->

@@ -680,7 +680,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Photoshop (.abr), Procreate (.brush/.brushset), Drouin Pic (.dpbrush) or an image as a stamp. */
+    /** Photoshop (.abr), Clip Studio (.sut), Procreate (.brush/.brushset), Drouin Pic (.dpbrush) or an image as a stamp. */
     fun importBrush(uri: Uri) {
         viewModelScope.launch {
             _busy.value = "Lendo pincéis…"

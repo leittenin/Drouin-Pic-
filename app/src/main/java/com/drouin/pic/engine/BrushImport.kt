@@ -13,6 +13,7 @@ import java.util.zip.ZipInputStream
  * - Photoshop .abr (v1/v2 and CS+): every sampled tip, with its name, size,
  *   spacing, angle and roundness when the file has them; computed round brushes too.
  * - Procreate .brush / .brushset (zip): the shape image of each brush.
+ * - Clip Studio Paint .sut (SQLite): name, size, opacity and every tip image it carries.
  * - Drouin Pic .dpbrush (JSON), with its stamp image embedded.
  * - Any image (PNG, JPEG, WebP): becomes the stamp of a new brush.
  */
@@ -24,12 +25,29 @@ object BrushImport {
         return when {
             isZip(bytes) -> procreate(bytes, base)
             isJson(bytes) -> drouin(bytes)
+            sqliteOffset(bytes) >= 0 -> ClipStudio.read(bytes, sqliteOffset(bytes), base)
             isAbr(bytes, fileName) -> abr(bytes, base)
-            else -> image(bytes, base) ?: error("formato não reconhecido (use .abr, .brushset, .brush, .dpbrush ou uma imagem)")
+            fileName.endsWith(".sut", ignoreCase = true) || fileName.endsWith(".sutg", ignoreCase = true) ->
+                error("este arquivo .sut não é um banco de pincéis do Clip Studio que o app reconheça (pode estar danificado ou ser de uma versão que guarda os dados de outro jeito)")
+            else -> image(bytes, base) ?: error("formato não reconhecido (use .abr, .sut, .brushset, .brush, .dpbrush ou uma imagem)")
         }
     }
 
     private fun isZip(b: ByteArray) = b.size > 4 && b[0] == 'P'.code.toByte() && b[1] == 'K'.code.toByte()
+    /** Where the SQLite database starts (Clip Studio .sut), or -1. */
+    private fun sqliteOffset(b: ByteArray): Int {
+        val sig = "SQLite format 3\u0000".toByteArray(Charsets.ISO_8859_1)
+        val limit = minOf(b.size - sig.size, 4096)
+        for (o in 0..limit) {
+            var ok = true
+            for (k in sig.indices) if (b[o + k] != sig[k]) { ok = false; break }
+            if (ok) return o
+        }
+        return -1
+    }
+
+    internal fun stampFor(tipId: String, diameter: Float, spacing: Float) = stamp(tipId, diameter, spacing, 0f, 1f)
+
     private fun isJson(b: ByteArray) = b.firstOrNull { it > ' '.code.toByte() } == '{'.code.toByte()
     private fun isAbr(b: ByteArray, name: String): Boolean {
         if (b.size < 4) return false

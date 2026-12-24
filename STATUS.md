@@ -2,6 +2,12 @@
 
 Atualizado a cada etapa. Nada aparece na interface sem funcionar de verdade.
 
+## 0.12.1 — Pincéis do Clip Studio (.sut)
+
+- "Importar pincel" agora abre arquivos .sut do Clip Studio Paint (reconhecidos pelo conteúdo, um banco SQLite): traz o nome, o tamanho, a opacidade e todas as imagens de ponta que o arquivo tiver (cada imagem vira um pincel); pincel redondo sem imagem vem com tamanho, dureza e opacidade
+- Não convertido (o motor do Clip Studio é outro): curvas de pressão próprias, mistura de tinta, sequência de várias pontas, textura de papel misturada. O app usa os padrões dele nesses pontos
+- Grupos de ferramentas (.sutg) não são suportados
+
 ## 0.12.0 — Novo visual "Grafite"
 
 Identidade tirada do lápis, a ferramenta mais básica de quem desenha:
